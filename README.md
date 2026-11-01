@@ -170,7 +170,7 @@ Portable downloads remain available as `agent-switcher-windows-x86_64.exe` and `
 
 ### Windows trust and SmartScreen
 
-The release workflow requires the repository secrets `WINDOWS_SIGNING_PFX_BASE64` and `WINDOWS_SIGNING_PASSWORD`, then Authenticode-signs both the Windows app and installer. The Windows release fails instead of publishing unsigned files when those secrets are missing. A trusted signing certificate is required to remove the recurring unknown-publisher warning; an installer or icon alone cannot bypass SmartScreen. New certificates may still need time to build reputation.
+The Windows downloads are unsigned, so SmartScreen may show an unknown-publisher warning. A trusted code-signing certificate would be needed to identify the publisher; the installer and icon alone do not remove that warning.
 
 ## Quick start ⚡
 

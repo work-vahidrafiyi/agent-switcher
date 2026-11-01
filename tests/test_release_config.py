@@ -24,10 +24,9 @@ def test_release_workflow_builds_both_platforms_and_publishes_assets():
     assert "agent-switcher-linux-x86_64.tar.gz" in workflow
     assert "agent-switcher-linux-x86_64.deb" in workflow
     assert "agent-switcher-windows-x86_64.exe" in workflow
-    assert "agent-switcher-setup-windows-x86_64.exe" in workflow
-    assert "WINDOWS_SIGNING_PFX_BASE64" in workflow
-    assert "signtool.exe" in workflow
-    assert "Windows releases must be signed" in workflow
+    assert "packaging/windows/agent-switcher.iss" in workflow
+    assert "WINDOWS_SIGNING_PFX_BASE64" not in workflow
+    assert "signtool.exe" not in workflow
     assert "GH_REPO: ${{ github.repository }}" in workflow
     assert "release-notes.md" in workflow
     assert "--notes-file release-notes.md" in workflow
@@ -83,12 +82,11 @@ def test_standalone_entrypoint_handles_update_helper_before_starting_qt():
     )
 
 
-def test_readme_documents_windows_signing_and_smartscreen_limit():
+def test_readme_documents_unsigned_windows_downloads_and_smartscreen_limit():
     readme = Path("README.md").read_text(encoding="utf-8")
 
-    assert "Authenticode" in readme
+    assert "Windows downloads are unsigned" in readme
     assert "SmartScreen" in readme
-    assert "WINDOWS_SIGNING_PFX_BASE64" in readme
 
 
 def test_release_docs_state_current_provider_and_include_screenshots():

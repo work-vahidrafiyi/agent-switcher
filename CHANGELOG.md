@@ -11,7 +11,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Offer to install the official standalone Codex CLI for the current user when it is missing, without bundling Node.js or Codex into Agent Switcher.
 - Add a per-user Windows installer and a Linux `.deb` package with application-menu shortcuts, uninstall metadata, and a native app icon.
-- Require Authenticode signing for Windows release binaries and installers so an unsigned Windows build cannot be published accidentally.
 - Install a bundled VS Code bridge from the GUI and apply account switches to active Codex extensions by restarting the extension host once per switch.
 - Show client refresh acknowledgements with `asw clients`; allow a one-switch opt-out with `asw switch <name> --no-refresh-vscode`.
 
