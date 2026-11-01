@@ -45,6 +45,24 @@ jobs:
       - name: Build standalone GUI
         run: pyinstaller --noconfirm --clean packaging/agent-switcher.spec
 
+      - name: Sign Windows application
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PASSWORD)) {
+            throw "Windows releases must be signed. Configure WINDOWS_SIGNING_PFX_BASE64 and WINDOWS_SIGNING_PASSWORD."
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "agent-switcher-signing.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_BASE64))
+          $signTool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signTool) { throw "signtool.exe was not found" }
+          & $signTool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfx /p $env:WINDOWS_SIGNING_PASSWORD dist/agent-switcher.exe
+
       - name: Enforce Linux binary size budget
         if: runner.os == 'Linux'
         shell: bash
@@ -82,6 +100,11 @@ jobs:
         run: |
           mkdir release
           tar -czf release/agent-switcher-linux-x86_64.tar.gz -C dist agent-switcher
+          version="${GITHUB_REF_NAME#v}"
+          python packaging/build_linux_deb.py \
+            --binary dist/agent-switcher \
+            --output release/agent-switcher-linux-x86_64.deb \
+            --version "$version"
 
       - name: Package Windows binary
         if: runner.os == 'Windows'
@@ -89,6 +112,26 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path release
           Copy-Item dist/agent-switcher.exe release/agent-switcher-windows-x86_64.exe
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$version" packaging/windows/agent-switcher.iss
+
+      - name: Sign Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PASSWORD)) {
+            throw "Windows releases must be signed. Configure WINDOWS_SIGNING_PFX_BASE64 and WINDOWS_SIGNING_PASSWORD."
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "agent-switcher-signing.pfx"
+          $signTool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signTool) { throw "signtool.exe was not found" }
+          & $signTool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfx /p $env:WINDOWS_SIGNING_PASSWORD release/agent-switcher-setup-windows-x86_64.exe
+          Remove-Item $pfx -Force
 
       - uses: actions/upload-artifact@v4
         with:

@@ -143,9 +143,10 @@ switching from the tray. Closing the window hides to tray; quitting is explicit.
 Per account show: name, email, plan, when the token was last refreshed, and
 which one is active. Actions: use, rename, remove, add.
 
-After a switch, tell the user plainly that VS Code has to be closed and reopened
-— a window reload alone does not always clear the cached token in the Codex
-app-server.
+After a switch, report client-specific status. The optional VS Code bridge
+restarts its extension host after a confirmed switch while Codex is running;
+this leaves editor windows open but interrupts active extension work. Other
+clients are never reported as refreshed without an acknowledgement.
 
 ## CLI
 
@@ -166,8 +167,9 @@ extension can parse it.
 
 1. `core` + `cli` + tests. No GUI yet.
 2. GUI on Linux and Windows.
-3. VS Code extension — a thin wrapper that shells out to the CLI with `--json`
-   and then triggers a window reload. It should not reimplement any logic.
+3. VS Code integration — a small bridge receives switch notifications and
+   restarts the extension host. A full in-editor account picker remains future
+   work and should reuse the CLI instead of copying account logic.
 4. Additional providers (Claude Code, Gemini CLI).
 5. Per-account usage/quota display. **Last, and off by default.** It requires
    calling undocumented endpoints, it is the most fragile part of the project,

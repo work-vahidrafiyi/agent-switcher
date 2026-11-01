@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QProgressBar,
     QRadioButton,
     QTextEdit,
     QVBoxLayout,
@@ -22,13 +23,15 @@ from PySide6.QtWidgets import (
 
 from agent_switcher.core.store import Store, StoreError
 from agent_switcher.core.providers.base import LoginMode
+from agent_switcher.core.dependencies import find_codex_executable
 
-from .workers import LoginWorker
+from .workers import CodexInstallWorker, LoginWorker
 from .icons import set_action_icon
 from .window_surface import create_shadowed_surface
 from .i18n import tr
 from .help import add_context_help
 from .egress_prompt import confirm_egress
+from .message_box import show_message
 
 
 class AddAccountDialog(QDialog):
@@ -43,6 +46,7 @@ class AddAccountDialog(QDialog):
         self.store = store
         self.on_suppress_ip_guard = on_suppress_ip_guard
         self.worker: Optional[LoginWorker] = None
+        self.install_worker: Optional[CodexInstallWorker] = None
         self.result_name: Optional[str] = None
 
         self.setWindowTitle(tr("Add account"))
@@ -136,6 +140,13 @@ class AddAccountDialog(QDialog):
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
 
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setAccessibleName(tr("Installation progress"))
+        self.progress.hide()
+        root.addWidget(self.progress)
+
         self.raw_toggle = QPushButton(tr("Show raw output"))
         set_action_icon(self.raw_toggle, "fa5s.terminal")
         self.raw_toggle.clicked.connect(self.toggle_raw_output)
@@ -171,6 +182,60 @@ class AddAccountDialog(QDialog):
 
         self.result_name = name
         mode: LoginMode = "browser" if self.browser_radio.isChecked() else "device"
+        if find_codex_executable() is None:
+            answer = show_message(
+                self,
+                QMessageBox.Icon.Question,
+                tr("Codex CLI is required"),
+                tr(
+                    "Agent Switcher needs Codex CLI to sign in. It can download and install the official OpenAI CLI for this user. No administrator access or Node.js is required.\n\nContinue?"
+                ),
+                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Ok,
+                {
+                    QMessageBox.StandardButton.Ok: "Install Codex",
+                    QMessageBox.StandardButton.Cancel: "Cancel",
+                },
+            )
+            if answer != QMessageBox.StandardButton.Ok:
+                self.status_label.setText(tr("Codex CLI installation was cancelled."))
+                return
+            self._start_codex_install(name, mode)
+            return
+        self._start_login(name, mode)
+
+    def _set_form_enabled(self, enabled: bool) -> None:
+        self.name_edit.setEnabled(enabled)
+        self.browser_radio.setEnabled(enabled)
+        self.device_radio.setEnabled(enabled)
+        self.start_button.setEnabled(enabled)
+
+    def _start_codex_install(self, name: str, mode: LoginMode) -> None:
+        self._set_form_enabled(False)
+        self.start_button.setText(tr("Installing Codex..."))
+        self.status_label.setText(tr("Downloading the official Codex CLI installer from OpenAI..."))
+        self.progress.show()
+        self.install_worker = CodexInstallWorker(self.store)
+        self.install_worker.status_changed.connect(lambda value: self.status_label.setText(tr(value)))
+        self.install_worker.line_ready.connect(self.on_line)
+        self.install_worker.succeeded.connect(lambda _path: self._on_codex_installed(name, mode))
+        self.install_worker.failed.connect(self._on_codex_install_failed)
+        self.install_worker.finished.connect(self.install_worker.deleteLater)
+        self.install_worker.start()
+
+    def _on_codex_installed(self, name: str, mode: LoginMode) -> None:
+        self.install_worker = None
+        self.progress.hide()
+        self._start_login(name, mode)
+
+    def _on_codex_install_failed(self, error: str) -> None:
+        self.install_worker = None
+        self.progress.hide()
+        self.status_label.setText(tr(error or "Codex CLI installation failed."))
+        self.start_button.setText(tr("Try again"))
+        self._set_form_enabled(True)
+
+    def _start_login(self, name: str, mode: LoginMode) -> None:
         self.name_edit.setEnabled(False)
         self.browser_radio.setEnabled(False)
         self.device_radio.setEnabled(False)
@@ -231,11 +296,8 @@ class AddAccountDialog(QDialog):
     def on_failure(self, error: str) -> None:
         self.worker = None
         self.status_label.setText(tr(error or "Sign-in failed."))
-        self.start_button.setEnabled(True)
         self.start_button.setText(tr("Try again"))
-        self.name_edit.setEnabled(True)
-        self.browser_radio.setEnabled(True)
-        self.device_radio.setEnabled(True)
+        self._set_form_enabled(True)
 
     def toggle_raw_output(self) -> None:
         visible = not self.raw_output.isVisible()
@@ -254,6 +316,9 @@ class AddAccountDialog(QDialog):
             QDesktopServices.openUrl(QUrl(url))
 
     def reject(self) -> None:
+        if self.install_worker is not None and self.install_worker.isRunning():
+            self.install_worker.cancel()
+            self.install_worker.wait(3000)
         if self.worker is not None and self.worker.isRunning():
             self.worker.cancel()
             self.worker.wait(3000)

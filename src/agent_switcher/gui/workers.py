@@ -5,9 +5,11 @@ import threading
 from PySide6.QtCore import QThread, Signal
 
 from agent_switcher.core.login import DeviceLogin, DeviceLoginManager, LoginError
+from agent_switcher.core.dependencies import CodexInstaller, DependencyInstallError
 from agent_switcher.core.providers.base import LoginMode
 from agent_switcher.core.store import Store, StoreError
 from agent_switcher.core.store import Profile
+from agent_switcher.core.vscode_bridge import ensure_vscode_bridge
 from agent_switcher.core.usage import Usage
 from agent_switcher.core.updater import check_for_update, download_update
 from agent_switcher import __version__
@@ -68,6 +70,38 @@ class LoginWorker(QThread):
         self.succeeded.emit(profile, result)
 
 
+class CodexInstallWorker(QThread):
+    status_changed = Signal(str)
+    line_ready = Signal(str)
+    succeeded = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, store: Store) -> None:
+        super().__init__()
+        self.installer = CodexInstaller(
+            proxy_config=store.proxy_config,
+            activity_log=store.activity_log,
+        )
+
+    def cancel(self) -> None:
+        self.requestInterruption()
+        self.installer.cancel()
+
+    def run(self) -> None:
+        try:
+            executable = self.installer.install(
+                on_status=self.status_changed.emit,
+                on_line=self.line_ready.emit,
+            )
+        except DependencyInstallError as exc:
+            self.failed.emit(str(exc))
+            return
+        except Exception as exc:
+            self.failed.emit(tr("Codex CLI installation failed: {error}", error=exc))
+            return
+        self.succeeded.emit(str(executable))
+
+
 class UsageRefreshWorker(QThread):
     profile_started = Signal(str)
     usage_ready = Signal(str, object)
@@ -122,6 +156,13 @@ class EgressCheckWorker(QThread):
 
     def run(self) -> None:
         self.checked.emit(self.store.check_egress(self.profile, self.purpose))
+
+
+class BridgeInstallWorker(QThread):
+    completed = Signal(object)
+
+    def run(self) -> None:
+        self.completed.emit(ensure_vscode_bridge())
 
 
 class UpdateCheckWorker(QThread):

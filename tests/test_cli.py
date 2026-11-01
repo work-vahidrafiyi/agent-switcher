@@ -10,6 +10,7 @@ from agent_switcher.core.usage import Usage
 from agent_switcher import __version__
 from agent_switcher.core.proxy import ProxyConfig
 from agent_switcher.core.egress_guard import EgressCheck
+from agent_switcher.core.client_sync import latest_client_sync
 
 
 def test_json_flag_works_after_command(monkeypatch, tmp_path, capsys):
@@ -20,6 +21,26 @@ def test_json_flag_works_after_command(monkeypatch, tmp_path, capsys):
     assert code == 0
     out = capsys.readouterr().out
     assert json.loads(out) == {"active": None, "ok": True, "profiles": []}
+
+
+def test_cli_refresh_of_running_clients_requires_explicit_flag(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "auth.work.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "auth.personal.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(cli.CodexProvider, "running_processes", lambda _self: ["123 codex app-server"])
+    monkeypatch.setattr(
+        cli.Store,
+        "check_egress",
+        lambda _self, profile, purpose: EgressCheck(profile, purpose, "disabled"),
+    )
+
+    assert main(["switch", "work", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["vscode_refresh"] == "requested"
+    assert latest_client_sync(tmp_path).profile == "work"
+
+    assert main(["switch", "personal", "--no-refresh-vscode", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["vscode_refresh"] == "disabled"
+    assert latest_client_sync(tmp_path).profile == "work"
 
 
 def test_json_flag_works_before_command(monkeypatch, tmp_path, capsys):

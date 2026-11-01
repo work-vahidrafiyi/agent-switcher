@@ -1,0 +1,26 @@
+{
+  "name": "agent-switcher-bridge",
+  "displayName": "Agent Switcher Bridge",
+  "description": "Applies Agent Switcher account changes to the Codex VS Code extension.",
+  "version": "1.6.0",
+  "publisher": "agent-switcher",
+  "license": "MIT",
+  "repository": {"type": "git", "url": "https://github.com/work-vahidrafiyi/agent-switcher"},
+  "files": ["extension.js", "README.md", "LICENSE"],
+  "engines": {"vscode": "^1.85.0"},
+  "categories": ["Other"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "configuration": {
+      "title": "Agent Switcher Bridge",
+      "properties": {
+        "agentSwitcher.codexHome": {
+          "type": "string",
+          "default": "",
+          "description": "Codex home used by Agent Switcher. Leave empty for CODEX_HOME or ~/.codex."
+        }
+      }
+    }
+  }
+}

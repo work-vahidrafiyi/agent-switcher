@@ -15,6 +15,7 @@ from .providers.base import LoginMode, Provider
 from .store import Store, StoreError
 from .activity_log import run_network_call
 from .proxy import ProxyConfig
+from .dependencies import find_desktop_executable
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\r")
 URL_RE = re.compile(r"https?://[^\s'\"<>\)\]]+")
@@ -138,8 +139,8 @@ class DeviceLogin:
         if command is None:
             if self.provider.name == "codex":
                 error = (
-                    "Codex CLI was not found. Install it with "
-                    "npm install -g @openai/codex, then try again."
+                    "Codex CLI was not found. Return to Add account and let "
+                    "Agent Switcher install it, then try again."
                 )
             else:
                 error = f"{self.provider.name} CLI is not installed."
@@ -311,42 +312,4 @@ class DeviceLoginManager:
 
 
 def _find_desktop_executable(name: str) -> Optional[str]:
-    """Find CLIs omitted from the PATH inherited by desktop launchers."""
-    home = Path.home()
-    candidates: list[Path] = []
-    if os.name == "nt":
-        suffixes = (".cmd", ".exe", ".bat", "")
-        roots = []
-        if os.environ.get("APPDATA"):
-            roots.append(Path(os.environ["APPDATA"]) / "npm")
-        if os.environ.get("LOCALAPPDATA"):
-            roots.append(Path(os.environ["LOCALAPPDATA"]) / "Programs" / "nodejs")
-        if os.environ.get("ProgramFiles"):
-            roots.append(Path(os.environ["ProgramFiles"]) / "nodejs")
-        for root in roots:
-            candidates.extend(root / f"{name}{suffix}" for suffix in suffixes)
-    else:
-        candidates.extend(
-            [
-                home / ".local" / "bin" / name,
-                home / ".npm-global" / "bin" / name,
-                home / ".npm" / "bin" / name,
-                Path("/usr/local/bin") / name,
-                Path("/opt/homebrew/bin") / name,
-                Path("/snap/bin") / name,
-            ]
-        )
-        nvm_root = Path(os.environ.get("NVM_DIR", str(home / ".nvm"))) / "versions" / "node"
-        if nvm_root.is_dir():
-            candidates.extend(
-                sorted(nvm_root.glob(f"*/bin/{name}"), key=_node_version, reverse=True)
-            )
-    for candidate in candidates:
-        if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
-            return str(candidate)
-    return None
-
-
-def _node_version(path: Path) -> tuple[int, ...]:
-    values = re.findall(r"\d+", path.parent.parent.name)
-    return tuple(int(value) for value in values)
+    return find_desktop_executable(name)

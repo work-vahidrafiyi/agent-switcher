@@ -113,7 +113,7 @@ IP Guard uses a small public-IP lookup through the same direct or proxy route as
 
 Agent Switcher currently supports **Linux and Windows**. macOS has not been built or tested and is not supported yet.
 
-The Codex CLI must be installed to add an account. Install it with `npm install -g @openai/codex`. The desktop app searches `PATH` plus common npm, NVM, and local binary locations.
+The Codex CLI is required only when adding an account. If it is missing, Agent Switcher offers to download and run OpenAI's official standalone installer for the current user. This does not require Node.js or administrator access, and Codex is not bundled into the Agent Switcher download.
 
 Agent Switcher sets `cli_auth_credentials_store = "file"` in Codex's `config.toml`. This is required because switching works by safely replacing `auth.json`; OS-keyring credentials would otherwise override the selected account, especially on Windows.
 
@@ -149,23 +149,28 @@ python -m pip install .
 asw gui
 ```
 
-### Download a ready-to-run GUI
+### Install the desktop app
 
-Open [GitHub Releases](../../releases/latest) and download the file for your system. Release downloads open the GUI directly. Install with `pipx` or `pip` when you also need the `asw` CLI.
+Open [GitHub Releases](../../releases/latest) and download the installer for your system. Install with `pipx` or `pip` when you also need the `asw` CLI.
 
 Linux x86_64:
 
 ```shell
-tar -xzf agent-switcher-linux-x86_64.tar.gz
-chmod +x agent-switcher
-./agent-switcher
+sudo apt install ./agent-switcher-linux-x86_64.deb
 ```
+
+The Debian package lets `apt` install the required Linux runtime library automatically.
 
 Windows x86_64:
 
-1. Download `agent-switcher-windows-x86_64.exe`.
-2. Double-click it to open Agent Switcher.
-3. The app is currently unsigned. If Microsoft SmartScreen appears, select **More info**, then **Run anyway**.
+1. Download `agent-switcher-setup-windows-x86_64.exe`.
+2. Run the per-user installer. It adds Start Menu and uninstall entries without requesting administrator access.
+
+Portable downloads remain available as `agent-switcher-windows-x86_64.exe` and `agent-switcher-linux-x86_64.tar.gz`.
+
+### Windows trust and SmartScreen
+
+The release workflow requires the repository secrets `WINDOWS_SIGNING_PFX_BASE64` and `WINDOWS_SIGNING_PASSWORD`, then Authenticode-signs both the Windows app and installer. The Windows release fails instead of publishing unsigned files when those secrets are missing. A trusted signing certificate is required to remove the recurring unknown-publisher warning; an installer or icon alone cannot bypass SmartScreen. New certificates may still need time to build reputation.
 
 ## Quick start ⚡
 
@@ -189,12 +194,33 @@ asw gui
 
 After opening the GUI, you can close the main window and keep Agent Switcher ready in the system tray.
 
+### Running clients after a switch
+
+The GUI attempts to install its bundled VS Code bridge locally when it opens; no
+Node.js or network download is needed. The bridge needs one VS Code extension-host
+restart after its first installation. Every actual account switch sends a small
+notification. If Codex is active in VS Code, the bridge restarts the extension
+host once to make Codex read the selected account. The GUI warns when it detects
+a running Codex process. Editor windows stay
+open, but all extensions reload and an active Codex turn can be interrupted.
+If Codex is not running, the next launch reads the new account without a restart.
+
+The CLI also requests VS Code refresh by default. Use
+`asw switch <name> --no-refresh-vscode` to skip it for one switch.
+`asw bridge install` installs the bundled bridge,
+and `asw clients --json` shows refresh acknowledgements. A custom `CODEX_HOME`
+must also be set as `agentSwitcher.codexHome` in VS Code.
+
+Existing terminal Codex sessions and the ChatGPT desktop app are not refreshed
+by the VS Code bridge. They may retain their previous in-memory account; the
+app does not claim that they switched. No whole-app restart is performed.
+
 ## Coming soon 🛠️
 
 These features are planned, but **are not included in the current release**:
 
 - 🔜 Secure account storage with the operating system keyring
-- 🔜 VS Code extension for switching without reloading
+- 🔜 VS Code account switching without restarting extensions
 - 🔜 Claude Code account support
 - 🔜 A separate `CODEX_HOME` for every account
 

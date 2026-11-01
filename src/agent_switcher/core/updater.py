@@ -185,7 +185,12 @@ def download_update(
 
 
 def automatic_install_supported() -> bool:
-    return bool(getattr(sys, "frozen", False)) and Path(sys.executable).is_file()
+    executable = Path(sys.executable)
+    return (
+        bool(getattr(sys, "frozen", False))
+        and executable.is_file()
+        and os.access(executable.parent, os.W_OK)
+    )
 
 
 def launch_update_helper(

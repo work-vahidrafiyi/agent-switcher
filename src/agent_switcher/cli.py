@@ -11,6 +11,8 @@ from .core.login import DeviceLoginManager, LoginError
 from .core.providers.codex import CodexProvider
 from .core.store import Store, StoreError
 from .core.proxy import load_proxy_config
+from .core.client_sync import latest_client_sync, request_client_sync, vscode_acknowledgements
+from .core.vscode_bridge import ensure_vscode_bridge, vscode_bridge_status
 
 EXIT_OK = 0
 EXIT_USER = 1
@@ -35,6 +37,25 @@ def build_parser() -> argparse.ArgumentParser:
     switch = subparsers.add_parser("switch", parents=[json_parent], help="make a saved profile active")
     switch.add_argument("name")
     switch.add_argument("--allow-ip-change", action="store_true", help="continue once and trust a changed public IP")
+    refresh = switch.add_mutually_exclusive_group()
+    refresh.add_argument(
+        "--refresh-vscode",
+        dest="refresh_vscode",
+        action="store_true",
+        default=True,
+        help="request VS Code extension refresh after switching (the default)",
+    )
+    refresh.add_argument(
+        "--no-refresh-vscode",
+        dest="refresh_vscode",
+        action="store_false",
+        help="leave running VS Code extensions unchanged",
+    )
+
+    bridge = subparsers.add_parser("bridge", parents=[json_parent], help="set up or inspect the VS Code bridge")
+    bridge.add_argument("action", choices=("install", "status"))
+
+    subparsers.add_parser("clients", parents=[json_parent], help="show the last client refresh request")
 
     add = subparsers.add_parser("add", parents=[json_parent], help="run device auth and save a new profile")
     add.add_argument("name")
@@ -85,8 +106,36 @@ def main(argv: Optional[list[str]] = None) -> int:
                     print(f"  {line}", file=sys.stderr)
             previous = store.switch(args.name)
             profile = store.profile(args.name)
-            payload = {"previous": previous, "profile": profile.as_dict()}
+            vscode_refresh = "disabled"
+            if previous == args.name:
+                vscode_refresh = "unchanged"
+            elif args.refresh_vscode:
+                try:
+                    request_client_sync(store.home, args.name)
+                    vscode_refresh = "requested"
+                except OSError:
+                    vscode_refresh = "failed"
+            payload = {"previous": previous, "profile": profile.as_dict(), "vscode_refresh": vscode_refresh}
             return _success(args, payload, lambda: print(f"Switched {previous or 'none'} to {args.name}."))
+
+        if args.command == "bridge":
+            result = ensure_vscode_bridge() if args.action == "install" else vscode_bridge_status()
+            if result.status in {"failed", "unavailable"}:
+                return _error(args, EXIT_PROVIDER, result.detail)
+            return _success(args, {"status": result.status, "detail": result.detail}, lambda: print(f"VS Code bridge: {result.status}. {result.detail}"))
+
+        if args.command == "clients":
+            result = latest_client_sync(store.home)
+            if result is not None and result.profile != store.active():
+                result = None
+            payload = {
+                "active": store.active(),
+                "last_switch": result.profile if result else None,
+                "vscode": vscode_acknowledgements(result) if result else [],
+                "chatgpt_desktop": "unsupported",
+                "codex_cli": "existing sessions are not refreshed",
+            }
+            return _success(args, payload, lambda: print(json.dumps(payload, sort_keys=True)))
 
         if args.command == "add":
             _check_egress_cli(store, args.name, "login", args.allow_ip_change)
@@ -97,7 +146,12 @@ def main(argv: Optional[list[str]] = None) -> int:
                 on_code=lambda value: print(f"Code: {value}", file=sys.stderr),
                 on_line=lambda value: print(value, file=sys.stderr),
             )
-            payload = {"profile": profile.as_dict(), "login": result.as_dict()}
+            try:
+                request_client_sync(store.home, args.name)
+                vscode_refresh = "requested"
+            except OSError:
+                vscode_refresh = "failed"
+            payload = {"profile": profile.as_dict(), "login": result.as_dict(), "vscode_refresh": vscode_refresh}
             return _success(args, payload, lambda: print(f"Added {args.name} and made it active."))
 
         if args.command == "rename":

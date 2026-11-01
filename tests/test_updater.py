@@ -21,6 +21,7 @@ from agent_switcher.core.updater import (
     run_update_helper,
     version_is_newer,
 )
+import agent_switcher.core.updater as updater_module
 
 
 class Response(io.BytesIO):
@@ -308,3 +309,13 @@ def test_cleanup_helper_removes_file_and_strips_internal_arguments(tmp_path):
 
     assert not helper.exists()
     assert arguments == ["agent-switcher", "--user-argument"]
+
+
+def test_automatic_install_is_disabled_for_system_installed_binary(tmp_path, monkeypatch):
+    executable = tmp_path / "agent-switcher"
+    executable.write_bytes(b"binary")
+    monkeypatch.setattr(updater_module.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updater_module.sys, "executable", str(executable))
+    monkeypatch.setattr(updater_module.os, "access", lambda _path, _mode: False)
+
+    assert updater_module.automatic_install_supported() is False

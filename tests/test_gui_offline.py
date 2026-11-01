@@ -12,6 +12,7 @@ from agent_switcher.core.usage import Usage
 from agent_switcher.core.updater import ReleaseAsset, UpdateInfo
 from agent_switcher.core.egress_guard import EgressCheck
 from agent_switcher.gui.dialogs import AboutDialog, HistoryDialog, SettingsDialog, TransparencyDialog
+from agent_switcher.gui.add_dialog import AddAccountDialog
 from agent_switcher import __version__
 from agent_switcher.gui.main_window import MainWindow
 from agent_switcher.gui.platform import PlatformIntegration
@@ -28,6 +29,30 @@ from agent_switcher.gui.i18n import set_language
 
 def application():
     return QApplication.instance() or QApplication(["agent-switcher-tests"])
+
+
+def test_add_account_offers_official_codex_install_when_cli_is_missing(tmp_path, monkeypatch):
+    app = application()
+    provider = CodexProvider(home=tmp_path / ".codex")
+    provider.home().mkdir(parents=True)
+    dialog = AddAccountDialog(Store(provider))
+    started = []
+
+    monkeypatch.setattr("agent_switcher.gui.add_dialog.find_codex_executable", lambda: None)
+    monkeypatch.setattr(
+        "agent_switcher.gui.add_dialog.show_message",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Ok,
+    )
+    monkeypatch.setattr(
+        dialog,
+        "_start_codex_install",
+        lambda name, mode: started.append((name, mode)),
+    )
+
+    dialog.start_login()
+
+    assert started == [("account1", "browser")]
+    dialog.close()
 
 
 def test_settings_store_persists_offline_mode(tmp_path):

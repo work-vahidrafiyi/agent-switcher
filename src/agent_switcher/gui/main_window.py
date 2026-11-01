@@ -28,6 +28,8 @@ from agent_switcher.core.usage import Usage
 from agent_switcher.core.smart_pick import choose_smart_profile, stale_usage_profiles
 from agent_switcher.core.proxy import ProxyConfig
 from agent_switcher.core.updater import automatic_install_supported, launch_update_helper
+from agent_switcher.core.client_sync import request_client_sync, vscode_acknowledgements
+from agent_switcher.core.vscode_bridge import BridgeInstallResult
 from agent_switcher import __version__
 
 from .add_dialog import AddAccountDialog
@@ -78,6 +80,9 @@ class MainWindow(QMainWindow):
         self.update_progress_dialog: Optional[UpdateProgressDialog] = None
         self.switch_egress_worker: Optional[EgressCheckWorker] = None
         self.pending_switch: Optional[str] = None
+        self.pending_switch_had_running_client = False
+        self.bridge_install_result = BridgeInstallResult("unavailable")
+        self.bridge_install_worker = None
 
         self.setWindowTitle(tr("Agent Switcher"))
         self.setWindowIcon(platform.app_icon())
@@ -264,7 +269,7 @@ class MainWindow(QMainWindow):
         self.footer.setText(
             tr("{count} account(s) | active: {active}", count=len(profiles), active=active or tr("none"))
             + "\n"
-            + tr("After switching, close and reopen VS Code.")
+            + tr("Running clients may need to refresh after an account switch.")
         )
         self.tray.rebuild()
         self.update_tray_tooltip()
@@ -362,8 +367,9 @@ class MainWindow(QMainWindow):
                 QMessageBox.Icon.Warning,
                 tr("Codex is still running"),
                 tr(
-                    "Codex or its VS Code extension is still open. It may restore the previous login after the switch.\n\n"
-                    "For a reliable switch, close Codex and VS Code first. You can also continue if you understand the risk."
+                    "Codex is still open. Switching can interrupt active work. If the VS Code bridge is ready, "
+                    "its extension host will restart after the switch. Other running clients may keep the previous account.\n\n"
+                    "Continue with the switch?"
                 ),
                 QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
@@ -376,6 +382,7 @@ class MainWindow(QMainWindow):
                 return
 
         self.pending_switch = name
+        self.pending_switch_had_running_client = bool(running)
         worker = EgressCheckWorker(self.store, name, "account_switch")
         self.switch_egress_worker = worker
         worker.checked.connect(self.on_switch_egress_checked)
@@ -397,7 +404,6 @@ class MainWindow(QMainWindow):
         self.switch_egress_worker = None
 
     def _complete_switch(self, name: str) -> None:
-
         try:
             previous = self.store.switch(name)
         except StoreError as exc:
@@ -405,13 +411,40 @@ class MainWindow(QMainWindow):
             return
 
         self.reload()
-        self.notify(
-            tr(
-                "Switched {previous} to {profile}. Close and reopen VS Code to pick it up.",
-                previous=previous or tr("none"),
-                profile=name,
-            )
-        )
+        if previous == name:
+            self.notify(tr("Switched to {profile}. Codex will use it on next launch.", profile=name))
+            return
+        try:
+            request = request_client_sync(self.store.home, name)
+        except OSError as exc:
+            self.notify(tr("Switched to {profile}, but client refresh could not be requested: {error}", profile=name, error=type(exc).__name__))
+            return
+        if self.pending_switch_had_running_client:
+            self.notify(tr("Switched to {profile}. Requesting VS Code refresh...", profile=name))
+        else:
+            self.notify(tr("Switched to {profile}. Codex will use it on next launch.", profile=name))
+        had_running_client = self.pending_switch_had_running_client
+        QTimer.singleShot(4500, lambda: self._report_client_sync(request, had_running_client))
+
+    def on_bridge_setup(self, result: BridgeInstallResult) -> None:
+        self.bridge_install_result = result
+        if result.status == "installed":
+            self.notify(tr("VS Code bridge installed. Restart VS Code extensions once to activate it."))
+
+    def _report_client_sync(self, request, had_running_client: bool) -> None:
+        acknowledgements = vscode_acknowledgements(request)
+        if not acknowledgements and not had_running_client:
+            return
+        applied = sum(item["status"] == "applied" for item in acknowledgements)
+        idle = acknowledgements and all(item["status"] == "not_running" for item in acknowledgements)
+        if applied:
+            self.notify(tr("VS Code refreshed in {count} window(s). Other clients need separate support.", count=applied))
+        elif idle:
+            return
+        elif self.bridge_install_result.status == "installed":
+            self.notify(tr("VS Code bridge needs one extension-host restart before it can sync accounts."))
+        else:
+            self.notify(tr("VS Code refresh is pending. Other clients need separate support."))
 
     def add_profile(self) -> None:
         dialog = AddAccountDialog(
@@ -422,7 +455,11 @@ class MainWindow(QMainWindow):
         if dialog.exec() == AddAccountDialog.DialogCode.Accepted:
             name = dialog.result_name or tr("new account")
             self.reload()
-            self.notify(tr("Added {profile} and made it active. Reopen VS Code to use it.", profile=name))
+            try:
+                request_client_sync(self.store.home, name)
+                self.notify(tr("Added {profile} and made it active. VS Code refresh requested.", profile=name))
+            except OSError:
+                self.notify(tr("Added {profile} and made it active. VS Code refresh could not be requested.", profile=name))
             self.refresh_all_usage()
 
     def rename_profile(self, name: str) -> None:
@@ -774,6 +811,8 @@ class MainWindow(QMainWindow):
         if self.switch_egress_worker is not None and self.switch_egress_worker.isRunning():
             self.switch_egress_worker.requestInterruption()
             self.switch_egress_worker.wait(9000)
+        if self.bridge_install_worker is not None and self.bridge_install_worker.isRunning():
+            self.bridge_install_worker.wait(45000)
         self.tray.tray.hide()
         QApplication.quit()
 

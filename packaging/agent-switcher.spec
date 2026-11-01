@@ -8,6 +8,10 @@ from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 PROJECT_ROOT = Path(SPECPATH).parent
 ENTRYPOINT = PROJECT_ROOT / "packaging" / "pyinstaller_entry.py"
 QTAWESOME_RUNTIME_HOOK = PROJECT_ROOT / "packaging" / "pyi_rth_qtawesome_slim.py"
+APP_ICON = PROJECT_ROOT / "src" / "agent_switcher" / "gui" / "assets" / (
+    "agent-switcher.ico" if is_win else "agent-switcher.png"
+)
+APP_ASSETS = PROJECT_ROOT / "src" / "agent_switcher" / "gui" / "assets"
 
 
 def _keep_runtime_file(entry):
@@ -65,6 +69,7 @@ def _keep_runtime_file(entry):
 
 datas = collect_data_files("qdarktheme")
 datas += collect_data_files("agent_switcher")
+datas += [(str(APP_ASSETS), "agent_switcher/gui/assets")]
 datas += copy_metadata("agent-switcher")
 
 a = Analysis(
@@ -153,4 +158,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=str(APP_ICON),
 )

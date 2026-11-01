@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Agent Switcher
+Comment=Switch and monitor OpenAI Codex accounts
+Exec=agent-switcher
+Icon=agent-switcher
+Terminal=false
+Categories=Development;Utility;
+StartupNotify=true
+StartupWMClass=agent-switcher

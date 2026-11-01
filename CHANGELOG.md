@@ -5,6 +5,21 @@ This file lists the changes users will notice in each Agent Switcher release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-11-01
+
+### Added
+
+- Offer to install the official standalone Codex CLI for the current user when it is missing, without bundling Node.js or Codex into Agent Switcher.
+- Add a per-user Windows installer and a Linux `.deb` package with application-menu shortcuts, uninstall metadata, and a native app icon.
+- Require Authenticode signing for Windows release binaries and installers so an unsigned Windows build cannot be published accidentally.
+- Install a bundled VS Code bridge from the GUI and apply account switches to active Codex extensions by restarting the extension host once per switch.
+- Show client refresh acknowledgements with `asw clients`; allow a one-switch opt-out with `asw switch <name> --no-refresh-vscode`.
+
+### Changed
+
+- Recognize the official standalone Codex installation directory on Windows.
+- Keep portable Windows and Linux downloads alongside the new installers.
+
 ## [1.5.3] - 2026-08-22
 
 ### Fixed

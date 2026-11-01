@@ -7,7 +7,7 @@ def test_pyproject_is_the_version_source_of_truth():
         project_version = tomllib.load(handle)["project"]["version"]
     package_init = Path("src/agent_switcher/__init__.py").read_text(encoding="utf-8")
 
-    assert project_version == "1.5.3"
+    assert project_version == "1.6.0"
     assert 'version("agent-switcher")' in package_init
     assert f'__version__ = "{project_version}"' not in package_init
 
@@ -22,7 +22,12 @@ def test_release_workflow_builds_both_platforms_and_publishes_assets():
     assert "Install UPX on Windows" in workflow
     assert "maximum_bytes=$((41 * 1024 * 1024))" in workflow
     assert "agent-switcher-linux-x86_64.tar.gz" in workflow
+    assert "agent-switcher-linux-x86_64.deb" in workflow
     assert "agent-switcher-windows-x86_64.exe" in workflow
+    assert "agent-switcher-setup-windows-x86_64.exe" in workflow
+    assert "WINDOWS_SIGNING_PFX_BASE64" in workflow
+    assert "signtool.exe" in workflow
+    assert "Windows releases must be signed" in workflow
     assert "GH_REPO: ${{ github.repository }}" in workflow
     assert "release-notes.md" in workflow
     assert "--notes-file release-notes.md" in workflow
@@ -42,6 +47,23 @@ def test_standalone_spec_keeps_only_the_required_qt_and_icon_runtime():
     assert "fontawesome5-solid-webfont-5.15.4.ttf" in spec
     assert "/pyside6/qt/translations/" in spec
     assert 'font[0] == "fa5s"' in runtime_hook
+    assert '"agent-switcher.ico" if is_win else "agent-switcher.png"' in spec
+    assert '"agent_switcher/gui/assets"' in spec
+
+
+def test_installers_register_the_app_and_icon():
+    windows = Path("packaging/windows/agent-switcher.iss").read_text(encoding="utf-8")
+    linux = Path("packaging/linux/agent-switcher.desktop").read_text(encoding="utf-8")
+    deb_builder = Path("packaging/build_linux_deb.py").read_text(encoding="utf-8")
+
+    assert "PrivilegesRequired=lowest" in windows
+    assert "{localappdata}\\Programs\\Agent Switcher" in windows
+    assert "UninstallDisplayIcon={app}\\agent-switcher.exe" in windows
+    assert "Icon=agent-switcher" in linux
+    assert "Exec=agent-switcher" in linux
+    assert '"Depends: libegl1\\n"' in deb_builder
+    assert Path("src/agent_switcher/gui/assets/agent-switcher.png").is_file()
+    assert Path("src/agent_switcher/gui/assets/agent-switcher.ico").is_file()
 
 
 def test_runtime_uses_pyside_essentials_to_avoid_shipping_unused_addons():
@@ -61,12 +83,12 @@ def test_standalone_entrypoint_handles_update_helper_before_starting_qt():
     )
 
 
-def test_readme_documents_unsigned_windows_smartscreen_path():
+def test_readme_documents_windows_signing_and_smartscreen_limit():
     readme = Path("README.md").read_text(encoding="utf-8")
 
-    assert "unsigned" in readme
-    assert "More info" in readme
-    assert "Run anyway" in readme
+    assert "Authenticode" in readme
+    assert "SmartScreen" in readme
+    assert "WINDOWS_SIGNING_PFX_BASE64" in readme
 
 
 def test_release_docs_state_current_provider_and_include_screenshots():
