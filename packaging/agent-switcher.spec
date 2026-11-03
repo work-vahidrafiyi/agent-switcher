@@ -130,10 +130,11 @@ a.datas = [
     if "/pyside6/qt/translations/" not in f"/{entry[0].replace(chr(92), '/').lower()}"
 ]
 
-# Linux distributions already provide their core runtime libraries. Avoid
-# embedding host copies that add size and can conflict with the user's system.
+# Keep the OpenSSL libraries used by Python's _ssl extension. The release
+# runner may have a newer OpenSSL than the target machine; without these,
+# urllib silently loses its HTTPS handler when _ssl fails to import.
 if not is_win:
-    a.exclude_system_libraries(["libgcc_s*", "libstdc++*"])
+    a.exclude_system_libraries(["libssl.so.*", "libcrypto.so.*"])
 
 a.binaries = [entry for entry in a.binaries if _keep_runtime_file(entry)]
 

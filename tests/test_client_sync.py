@@ -20,6 +20,8 @@ def test_bundled_vsix_matches_bridge_source():
     with zipfile.ZipFile(resources.joinpath("agent-switcher-bridge.vsix")) as package:
         assert package.read("extension/package.json").replace(b"\r\n", b"\n") == resources.joinpath("package.json").read_bytes().replace(b"\r\n", b"\n")
         assert package.read("extension/extension.js").replace(b"\r\n", b"\n") == resources.joinpath("extension.js").read_bytes().replace(b"\r\n", b"\n")
+        version = json.loads(resources.joinpath("package.json").read_text(encoding="utf-8"))["version"]
+        assert f'Version="{version}" Publisher='.encode() in package.read("extension.vsixmanifest")
 
 
 def test_switch_signal_contains_no_credentials_and_ack_matches_generation(tmp_path):

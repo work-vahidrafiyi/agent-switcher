@@ -5,6 +5,13 @@ This file lists the changes users will notice in each Agent Switcher release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.3] - 2026-11-03
+
+### Fixed
+
+- Restore HTTPS requests in Linux standalone builds by bundling the OpenSSL libraries required by Python's SSL module.
+- Build Linux releases on Ubuntu 24.04 and verify SSL initialization in both standalone release binaries.
+
 ## [1.6.2] - 2026-11-03
 
 ### Fixed

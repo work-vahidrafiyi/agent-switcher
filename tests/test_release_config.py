@@ -7,7 +7,7 @@ def test_pyproject_is_the_version_source_of_truth():
         project_version = tomllib.load(handle)["project"]["version"]
     package_init = Path("src/agent_switcher/__init__.py").read_text(encoding="utf-8")
 
-    assert project_version == "1.6.2"
+    assert project_version == "1.6.3"
     assert 'version("agent-switcher")' in package_init
     assert f'__version__ = "{project_version}"' not in package_init
 
@@ -16,11 +16,12 @@ def test_release_workflow_builds_both_platforms_and_publishes_assets():
     workflow = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
 
     assert 'tags:\n      - "v*"' in workflow
-    assert "ubuntu-latest" in workflow
+    assert "ubuntu-24.04" in workflow
     assert "windows-latest" in workflow
     assert "packaging/agent-switcher.spec" in workflow
     assert "Install UPX on Windows" in workflow
-    assert "maximum_bytes=$((41 * 1024 * 1024))" in workflow
+    assert "maximum_bytes=$((47 * 1024 * 1024))" in workflow
+    assert "--self-test-https" in workflow
     assert "agent-switcher-linux-x86_64.tar.gz" in workflow
     assert "agent-switcher-linux-x86_64.deb" in workflow
     assert "agent-switcher-windows-x86_64.exe" in workflow
@@ -42,7 +43,7 @@ def test_standalone_spec_keeps_only_the_required_qt_and_icon_runtime():
     assert '"PySide6.QtQml"' in spec
     assert '"PySide6.QtQuick"' in spec
     assert '"PySide6.QtNetwork"' in spec
-    assert "exclude_system_libraries" in spec
+    assert 'a.exclude_system_libraries(["libssl.so.*", "libcrypto.so.*"])' in spec
     assert "fontawesome5-solid-webfont-5.15.4.ttf" in spec
     assert "/pyside6/qt/translations/" in spec
     assert 'font[0] == "fa5s"' in runtime_hook
