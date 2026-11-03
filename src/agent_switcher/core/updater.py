@@ -227,16 +227,8 @@ def launch_update_helper(
         str(target),
         str(prepared.work_dir),
     ]
-    kwargs: dict[str, Any] = {"close_fds": True}
-    if os.name == "nt":
-        kwargs["creationflags"] = (
-            getattr(subprocess, "DETACHED_PROCESS", 0)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        )
-    else:
-        kwargs["start_new_session"] = True
     try:
-        launcher(arguments, **kwargs)
+        launch_detached(arguments, launcher=launcher)
     except Exception:
         try:
             helper.unlink()
@@ -265,16 +257,35 @@ def apply_staged_update(
     sibling = target.with_name(f".{target.name}.new")
     shutil.copy2(staged, sibling)
     _make_executable(sibling)
-    with sibling.open("rb") as handle:
+    with sibling.open("r+b") as handle:
         os.fsync(handle.fileno())
     _replace_with_retries(sibling, target)
-    shutil.rmtree(Path(work_dir), ignore_errors=True)
     if not restart:
+        shutil.rmtree(Path(work_dir), ignore_errors=True)
         return
     arguments = [str(target)]
     if helper_executable is not None:
         arguments.extend(["--cleanup-update-helper", str(helper_executable)])
-    kwargs: dict[str, Any] = {"close_fds": True}
+    launch_detached(arguments, launcher=launcher)
+    shutil.rmtree(Path(work_dir), ignore_errors=True)
+
+
+def launch_detached(
+    arguments: list[str], *, launcher: Callable[..., Any] = subprocess.Popen
+) -> None:
+    launcher(arguments, **_detached_process_options())
+
+
+def _detached_process_options() -> dict[str, Any]:
+    # A windowed executable may have invalid standard handles on Windows.
+    # A onefile child must also unpack independently of the exiting parent.
+    kwargs: dict[str, Any] = {
+        "close_fds": True,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "env": {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},
+    }
     if os.name == "nt":
         kwargs["creationflags"] = (
             getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -282,7 +293,7 @@ def apply_staged_update(
         )
     else:
         kwargs["start_new_session"] = True
-    launcher(arguments, **kwargs)
+    return kwargs
 
 
 def run_update_helper(arguments: list[str]) -> Optional[int]:
@@ -479,6 +490,9 @@ def _make_executable(path: Path) -> None:
 def _wait_for_process_exit(pid: int, *, timeout: float) -> None:
     if pid <= 0 or pid == os.getpid():
         return
+    if platform.system() == "Windows":
+        _wait_for_windows_process_exit(pid, timeout=timeout)
+        return
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -487,6 +501,34 @@ def _wait_for_process_exit(pid: int, *, timeout: float) -> None:
             return
         time.sleep(0.1)
     raise UpdateError("The running application did not close in time.")
+
+
+def _wait_for_windows_process_exit(pid: int, *, timeout: float) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        error = ctypes.get_last_error()
+        if error == 87:  # ERROR_INVALID_PARAMETER: process already exited
+            return
+        raise UpdateError(f"The running application could not be inspected (Windows error {error}).")
+    try:
+        result = kernel32.WaitForSingleObject(handle, max(0, int(timeout * 1000)))
+    finally:
+        kernel32.CloseHandle(handle)
+    if result == 0:  # WAIT_OBJECT_0
+        return
+    if result == 258:  # WAIT_TIMEOUT
+        raise UpdateError("The running application did not close in time.")
+    raise UpdateError(f"Waiting for the running application failed (Windows result {result}).")
 
 
 def _replace_with_retries(source: Path, target: Path) -> None:

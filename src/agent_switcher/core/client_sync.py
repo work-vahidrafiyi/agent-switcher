@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from .files import atomic_write
+from .chatgpt_desktop import DesktopRefreshResult
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,24 @@ def vscode_acknowledgements(request: ClientSyncRequest) -> list[dict[str, str]]:
             continue
         results.append({"client": path.stem, "status": payload["status"]})
     return sorted(results, key=lambda result: result["client"])
+
+
+def record_chatgpt_refresh(request: ClientSyncRequest, result: DesktopRefreshResult) -> None:
+    path = request.signal_path.parent / "chatgpt.json"
+    payload = {"generation": request.generation, "status": result.status}
+    atomic_write(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def chatgpt_refresh_status(request: ClientSyncRequest) -> str:
+    path = request.signal_path.parent / "chatgpt.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "pending"
+    if not isinstance(payload, dict) or payload.get("generation") != request.generation:
+        return "pending"
+    status = payload.get("status")
+    return status if status in {"restarted", "not_running", "failed", "unsupported"} else "pending"
 
 
 def latest_client_sync(codex_home: Path) -> Optional[ClientSyncRequest]:

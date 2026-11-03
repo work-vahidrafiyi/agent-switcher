@@ -5,7 +5,7 @@ from typing import Optional
 from dataclasses import replace
 from datetime import timedelta
 
-from PySide6.QtCore import QProcess, Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPalette
 from PySide6.QtWidgets import (
     QApplication,
@@ -27,8 +27,9 @@ from agent_switcher.core.store import Profile, Store, StoreError
 from agent_switcher.core.usage import Usage
 from agent_switcher.core.smart_pick import choose_smart_profile, stale_usage_profiles
 from agent_switcher.core.proxy import ProxyConfig
-from agent_switcher.core.updater import automatic_install_supported, launch_update_helper
+from agent_switcher.core.updater import automatic_install_supported, launch_detached, launch_update_helper
 from agent_switcher.core.client_sync import request_client_sync, vscode_acknowledgements
+from agent_switcher.core.chatgpt_desktop import DesktopRefreshResult
 from agent_switcher.core.vscode_bridge import BridgeInstallResult
 from agent_switcher import __version__
 
@@ -39,7 +40,7 @@ from .profile_row import ProfileRow
 from .settings import DEFAULT_SETTINGS, GuiSettings, SettingsStore
 from .dialogs import AboutDialog, HistoryDialog, SettingsDialog, TransparencyDialog
 from .tray import TrayController
-from .workers import EgressCheckWorker, UpdateCheckWorker, UpdateDownloadWorker, UsageRefreshWorker
+from .workers import ChatGPTRestartWorker, EgressCheckWorker, UpdateCheckWorker, UpdateDownloadWorker, UsageRefreshWorker
 from .hotkey import GlobalHotkeyController
 from .quick_switch import QuickSwitchPopup
 from .window_surface import create_shadowed_surface
@@ -79,6 +80,7 @@ class MainWindow(QMainWindow):
         self.update_download_worker: Optional[UpdateDownloadWorker] = None
         self.update_progress_dialog: Optional[UpdateProgressDialog] = None
         self.switch_egress_worker: Optional[EgressCheckWorker] = None
+        self.chatgpt_restart_worker: Optional[ChatGPTRestartWorker] = None
         self.pending_switch: Optional[str] = None
         self.pending_switch_had_running_client = False
         self.bridge_install_result = BridgeInstallResult("unavailable")
@@ -357,6 +359,9 @@ class MainWindow(QMainWindow):
         self.tray.update_tooltip(active, self.usage_cache.get(active) if active else None)
 
     def switch_profile(self, name: str) -> None:
+        if self.chatgpt_restart_worker is not None and self.chatgpt_restart_worker.isRunning():
+            self.notify(tr("ChatGPT desktop is restarting. Please wait before switching again."))
+            return
         if self.switch_egress_worker is not None:
             self.notify(tr("A network safety check is already in progress."))
             return
@@ -368,7 +373,7 @@ class MainWindow(QMainWindow):
                 tr("Codex is still running"),
                 tr(
                     "Codex is still open. Switching can interrupt active work. If the VS Code bridge is ready, "
-                    "its extension host will restart after the switch. Other running clients may keep the previous account.\n\n"
+                    "its extension host will restart after the switch. The running ChatGPT desktop app will also restart.\n\n"
                     "Continue with the switch?"
                 ),
                 QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
@@ -414,10 +419,13 @@ class MainWindow(QMainWindow):
         if previous == name:
             self.notify(tr("Switched to {profile}. Codex will use it on next launch.", profile=name))
             return
+        request = None
         try:
             request = request_client_sync(self.store.home, name)
         except OSError as exc:
             self.notify(tr("Switched to {profile}, but client refresh could not be requested: {error}", profile=name, error=type(exc).__name__))
+        self._start_chatgpt_restart(request)
+        if request is None:
             return
         if self.pending_switch_had_running_client:
             self.notify(tr("Switched to {profile}. Requesting VS Code refresh...", profile=name))
@@ -425,6 +433,20 @@ class MainWindow(QMainWindow):
             self.notify(tr("Switched to {profile}. Codex will use it on next launch.", profile=name))
         had_running_client = self.pending_switch_had_running_client
         QTimer.singleShot(4500, lambda: self._report_client_sync(request, had_running_client))
+
+    def _start_chatgpt_restart(self, request) -> None:
+        worker = ChatGPTRestartWorker(request)
+        self.chatgpt_restart_worker = worker
+        worker.completed.connect(self._on_chatgpt_restart)
+        worker.finished.connect(lambda: setattr(self, "chatgpt_restart_worker", None))
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_chatgpt_restart(self, result: DesktopRefreshResult) -> None:
+        if result.status == "restarted":
+            self.notify(tr("ChatGPT desktop restarted after the account switch."))
+        elif result.status == "failed":
+            self.notify(tr("ChatGPT desktop could not restart: {error}", error=result.detail))
 
     def on_bridge_setup(self, result: BridgeInstallResult) -> None:
         self.bridge_install_result = result
@@ -438,15 +460,18 @@ class MainWindow(QMainWindow):
         applied = sum(item["status"] == "applied" for item in acknowledgements)
         idle = acknowledgements and all(item["status"] == "not_running" for item in acknowledgements)
         if applied:
-            self.notify(tr("VS Code refreshed in {count} window(s). Other clients need separate support.", count=applied))
+            self.notify(tr("VS Code refreshed in {count} window(s). Existing terminal Codex sessions keep their old account.", count=applied))
         elif idle:
             return
         elif self.bridge_install_result.status == "installed":
             self.notify(tr("VS Code bridge needs one extension-host restart before it can sync accounts."))
         else:
-            self.notify(tr("VS Code refresh is pending. Other clients need separate support."))
+            self.notify(tr("VS Code refresh is pending."))
 
     def add_profile(self) -> None:
+        if self.chatgpt_restart_worker is not None and self.chatgpt_restart_worker.isRunning():
+            self.notify(tr("ChatGPT desktop is restarting. Please wait before switching again."))
+            return
         dialog = AddAccountDialog(
             self.store,
             self,
@@ -455,11 +480,13 @@ class MainWindow(QMainWindow):
         if dialog.exec() == AddAccountDialog.DialogCode.Accepted:
             name = dialog.result_name or tr("new account")
             self.reload()
+            request = None
             try:
-                request_client_sync(self.store.home, name)
+                request = request_client_sync(self.store.home, name)
                 self.notify(tr("Added {profile} and made it active. VS Code refresh requested.", profile=name))
             except OSError:
                 self.notify(tr("Added {profile} and made it active. VS Code refresh could not be requested.", profile=name))
+            self._start_chatgpt_restart(request)
             self.refresh_all_usage()
 
     def rename_profile(self, name: str) -> None:
@@ -813,6 +840,8 @@ class MainWindow(QMainWindow):
             self.switch_egress_worker.wait(9000)
         if self.bridge_install_worker is not None and self.bridge_install_worker.isRunning():
             self.bridge_install_worker.wait(45000)
+        if self.chatgpt_restart_worker is not None and self.chatgpt_restart_worker.isRunning():
+            self.chatgpt_restart_worker.wait(25000)
         self.tray.tray.hide()
         QApplication.quit()
 
@@ -823,9 +852,9 @@ class MainWindow(QMainWindow):
         else:
             program = sys.executable
             arguments = ["-m", "agent_switcher.gui"]
-        result = QProcess.startDetached(program, arguments)
-        started = result[0] if isinstance(result, tuple) else bool(result)
-        if not started:
+        try:
+            launch_detached([program, *arguments])
+        except OSError:
             show_message(
                 self,
                 QMessageBox.Icon.Critical,

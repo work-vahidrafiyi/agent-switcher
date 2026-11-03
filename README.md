@@ -207,13 +207,16 @@ If Codex is not running, the next launch reads the new account without a restart
 
 The CLI also requests VS Code refresh by default. Use
 `asw switch <name> --no-refresh-vscode` to skip it for one switch.
+If the ChatGPT desktop app is running, Agent Switcher restarts it after the
+account switch on Linux and Windows. Use `asw switch <name> --no-restart-chatgpt`
+to leave it open for one switch. This interrupts active work in that app.
 `asw bridge install` installs the bundled bridge,
-and `asw clients --json` shows refresh acknowledgements. A custom `CODEX_HOME`
+and `asw clients --json` shows refresh acknowledgements and the desktop restart result. A custom `CODEX_HOME`
 must also be set as `agentSwitcher.codexHome` in VS Code.
 
-Existing terminal Codex sessions and the ChatGPT desktop app are not refreshed
-by the VS Code bridge. They may retain their previous in-memory account; the
-app does not claim that they switched. No whole-app restart is performed.
+Existing terminal Codex sessions are not refreshed automatically and may retain
+their previous in-memory account. The desktop restart does not change the
+ChatGPT app's own sign-in; it makes its Codex process start again after the switch.
 
 ## Coming soon 🛠️
 

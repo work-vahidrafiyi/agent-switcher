@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from agent_switcher.core.updater import (
     asset_name_for_platform,
     check_for_update,
     download_update,
+    launch_detached,
     launch_update_helper,
     run_update_helper,
     version_is_newer,
@@ -244,6 +246,26 @@ def test_staged_update_atomically_replaces_target_without_restart(tmp_path):
     assert not work_dir.exists()
 
 
+def test_staged_update_syncs_through_a_writable_descriptor(tmp_path, monkeypatch):
+    target = tmp_path / "agent-switcher"
+    target.write_bytes(b"old version")
+    work_dir = tmp_path / "download"
+    work_dir.mkdir()
+    staged = work_dir / "agent-switcher"
+    staged.write_bytes(b"new version")
+    synced = []
+
+    def require_writable_descriptor(fd):
+        assert os.write(fd, b"") == 0
+        synced.append(True)
+
+    monkeypatch.setattr(updater_module.os, "fsync", require_writable_descriptor)
+
+    apply_staged_update(0, staged, target, work_dir, restart=False)
+
+    assert synced == [True]
+
+
 def test_staged_update_restarts_replacement_once_with_helper_cleanup(tmp_path):
     target = tmp_path / "agent-switcher"
     target.write_bytes(b"old version")
@@ -269,6 +291,11 @@ def test_staged_update_restarts_replacement_once_with_helper_cleanup(tmp_path):
         "--cleanup-update-helper",
         str(helper),
     ]
+    assert launches[0][1]["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    assert launches[0][1]["stdin"] == subprocess.DEVNULL
+    assert launches[0][1]["stdout"] == subprocess.DEVNULL
+    assert launches[0][1]["stderr"] == subprocess.DEVNULL
+    assert not work_dir.exists()
 
 
 def test_launch_helper_uses_copy_and_explicit_safe_arguments(tmp_path):
@@ -298,6 +325,81 @@ def test_launch_helper_uses_copy_and_explicit_safe_arguments(tmp_path):
         str(work_dir),
     ]
     assert kwargs["close_fds"] is True
+    assert kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    assert kwargs["stdin"] == subprocess.DEVNULL
+    assert kwargs["stdout"] == subprocess.DEVNULL
+    assert kwargs["stderr"] == subprocess.DEVNULL
+
+
+def test_staged_update_keeps_download_if_restart_launch_fails(tmp_path):
+    target = tmp_path / "agent-switcher"
+    target.write_bytes(b"old version")
+    work_dir = tmp_path / "download"
+    work_dir.mkdir()
+    staged = work_dir / "agent-switcher"
+    staged.write_bytes(b"new version")
+
+    def fail_launch(_arguments, **_kwargs):
+        raise OSError(9, "Bad file descriptor")
+
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        apply_staged_update(0, staged, target, work_dir, launcher=fail_launch)
+
+    assert target.read_bytes() == b"new version"
+    assert staged.exists()
+
+
+def test_windows_exit_wait_never_uses_os_kill(monkeypatch):
+    calls = []
+    monkeypatch.setattr(updater_module.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(updater_module, "_wait_for_windows_process_exit", lambda pid, timeout: calls.append((pid, timeout)))
+    monkeypatch.setattr(updater_module.os, "kill", lambda *_args: pytest.fail("os.kill would terminate the Windows process"))
+
+    updater_module._wait_for_process_exit(12345, timeout=1.5)
+
+    assert calls == [(12345, 1.5)]
+
+
+def test_windows_exit_wait_uses_process_handle_and_closes_it(monkeypatch):
+    import ctypes
+
+    calls = []
+
+    def open_process(access, inherit, pid):
+        calls.append(("open", access, inherit, pid))
+        return 42
+
+    def wait_for_single_object(handle, milliseconds):
+        calls.append(("wait", handle, milliseconds))
+        return 0
+
+    def close_handle(handle):
+        calls.append(("close", handle))
+        return True
+
+    class Kernel32:
+        OpenProcess = staticmethod(open_process)
+        WaitForSingleObject = staticmethod(wait_for_single_object)
+        CloseHandle = staticmethod(close_handle)
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: Kernel32(), raising=False)
+
+    updater_module._wait_for_windows_process_exit(12345, timeout=1.5)
+
+    assert calls == [
+        ("open", 0x00100000, False, 12345),
+        ("wait", 42, 1500),
+        ("close", 42),
+    ]
+
+
+def test_detached_app_restart_gets_fresh_pyinstaller_environment():
+    launches = []
+
+    launch_detached(["agent-switcher"], launcher=lambda args, **kwargs: launches.append((args, kwargs)))
+
+    assert launches[0][0] == ["agent-switcher"]
+    assert launches[0][1]["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
 
 
 def test_cleanup_helper_removes_file_and_strips_internal_arguments(tmp_path):

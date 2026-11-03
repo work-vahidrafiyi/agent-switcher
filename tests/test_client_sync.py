@@ -2,10 +2,13 @@ import json
 import zipfile
 
 from agent_switcher.core.client_sync import (
+    chatgpt_refresh_status,
     latest_client_sync,
+    record_chatgpt_refresh,
     request_client_sync,
     vscode_acknowledgements,
 )
+from agent_switcher.core.chatgpt_desktop import DesktopRefreshResult
 from agent_switcher.core.vscode_bridge import BridgeInstallResult, ensure_vscode_bridge
 from agent_switcher import __version__
 
@@ -36,6 +39,9 @@ def test_switch_signal_contains_no_credentials_and_ack_matches_generation(tmp_pa
         json.dumps({"generation": "old", "status": "applied"}), encoding="utf-8"
     )
     assert vscode_acknowledgements(request) == [{"client": "window-a", "status": "applied"}]
+    assert chatgpt_refresh_status(request) == "pending"
+    record_chatgpt_refresh(request, DesktopRefreshResult("restarted"))
+    assert chatgpt_refresh_status(request) == "restarted"
 
 
 def test_bridge_installer_skips_matching_version(monkeypatch):

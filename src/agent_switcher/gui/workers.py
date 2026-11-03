@@ -12,6 +12,8 @@ from agent_switcher.core.store import Profile
 from agent_switcher.core.vscode_bridge import ensure_vscode_bridge
 from agent_switcher.core.usage import Usage
 from agent_switcher.core.updater import check_for_update, download_update
+from agent_switcher.core.chatgpt_desktop import DesktopRefreshResult, restart_chatgpt_desktop
+from agent_switcher.core.client_sync import ClientSyncRequest, record_chatgpt_refresh
 from agent_switcher import __version__
 
 from .i18n import tr
@@ -163,6 +165,23 @@ class BridgeInstallWorker(QThread):
 
     def run(self) -> None:
         self.completed.emit(ensure_vscode_bridge())
+
+
+class ChatGPTRestartWorker(QThread):
+    completed = Signal(object)
+
+    def __init__(self, request: ClientSyncRequest | None) -> None:
+        super().__init__()
+        self.request = request
+
+    def run(self) -> None:
+        try:
+            result = restart_chatgpt_desktop()
+            if self.request is not None:
+                record_chatgpt_refresh(self.request, result)
+        except Exception as exc:
+            result = DesktopRefreshResult("failed", str(exc) or type(exc).__name__)
+        self.completed.emit(result)
 
 
 class UpdateCheckWorker(QThread):

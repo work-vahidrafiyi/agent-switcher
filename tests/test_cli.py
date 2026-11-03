@@ -11,6 +11,7 @@ from agent_switcher import __version__
 from agent_switcher.core.proxy import ProxyConfig
 from agent_switcher.core.egress_guard import EgressCheck
 from agent_switcher.core.client_sync import latest_client_sync
+from agent_switcher.core.chatgpt_desktop import DesktopRefreshResult
 
 
 def test_json_flag_works_after_command(monkeypatch, tmp_path, capsys):
@@ -28,6 +29,8 @@ def test_cli_refresh_of_running_clients_requires_explicit_flag(monkeypatch, tmp_
     (tmp_path / "auth.work.json").write_text("{}", encoding="utf-8")
     (tmp_path / "auth.personal.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(cli.CodexProvider, "running_processes", lambda _self: ["123 codex app-server"])
+    desktop_restarts = []
+    monkeypatch.setattr(cli, "restart_chatgpt_desktop", lambda: desktop_restarts.append(True) or DesktopRefreshResult("not_running"))
     monkeypatch.setattr(
         cli.Store,
         "check_egress",
@@ -35,12 +38,21 @@ def test_cli_refresh_of_running_clients_requires_explicit_flag(monkeypatch, tmp_
     )
 
     assert main(["switch", "work", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["vscode_refresh"] == "requested"
+    first = json.loads(capsys.readouterr().out)
+    assert first["vscode_refresh"] == "requested"
+    assert first["chatgpt_desktop"] == "not_running"
     assert latest_client_sync(tmp_path).profile == "work"
 
     assert main(["switch", "personal", "--no-refresh-vscode", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["vscode_refresh"] == "disabled"
+    second = json.loads(capsys.readouterr().out)
+    assert second["vscode_refresh"] == "disabled"
+    assert second["chatgpt_desktop"] == "not_running"
     assert latest_client_sync(tmp_path).profile == "work"
+    assert desktop_restarts == [True, True]
+
+    assert main(["switch", "work", "--no-restart-chatgpt", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["chatgpt_desktop"] == "disabled"
+    assert desktop_restarts == [True, True]
 
 
 def test_json_flag_works_before_command(monkeypatch, tmp_path, capsys):

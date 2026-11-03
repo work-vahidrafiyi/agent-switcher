@@ -145,8 +145,9 @@ which one is active. Actions: use, rename, remove, add.
 
 After a switch, report client-specific status. The optional VS Code bridge
 restarts its extension host after a confirmed switch while Codex is running;
-this leaves editor windows open but interrupts active extension work. Other
-clients are never reported as refreshed without an acknowledgement.
+this leaves editor windows open but interrupts active extension work. Restart
+the running ChatGPT desktop app on Linux and Windows after a switch and report
+the actual result. Other clients are never reported as refreshed without an acknowledgement.
 
 ## CLI
 

@@ -5,6 +5,16 @@ This file lists the changes users will notice in each Agent Switcher release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-11-03
+
+### Fixed
+
+- Restart the running ChatGPT desktop app after a Codex account switch on Linux and Windows; leave it closed when it was not running.
+- Keep the Windows update helper from terminating the running app while waiting for it to exit.
+- Sync the replacement executable through a writable file handle, avoiding Windows `Bad file descriptor` errors.
+- Start update helpers and replacement apps with independent PyInstaller environments and valid standard handles, so the app reopens after installation.
+- Restart Agent Switcher reliably after a language change in standalone builds.
+
 ## [1.6.0] - 2026-11-01
 
 ### Added

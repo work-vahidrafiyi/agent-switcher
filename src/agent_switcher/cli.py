@@ -11,7 +11,8 @@ from .core.login import DeviceLoginManager, LoginError
 from .core.providers.codex import CodexProvider
 from .core.store import Store, StoreError
 from .core.proxy import load_proxy_config
-from .core.client_sync import latest_client_sync, request_client_sync, vscode_acknowledgements
+from .core.client_sync import chatgpt_refresh_status, latest_client_sync, record_chatgpt_refresh, request_client_sync, vscode_acknowledgements
+from .core.chatgpt_desktop import restart_chatgpt_desktop
 from .core.vscode_bridge import ensure_vscode_bridge, vscode_bridge_status
 
 EXIT_OK = 0
@@ -50,6 +51,11 @@ def build_parser() -> argparse.ArgumentParser:
         dest="refresh_vscode",
         action="store_false",
         help="leave running VS Code extensions unchanged",
+    )
+    switch.add_argument(
+        "--no-restart-chatgpt",
+        action="store_true",
+        help="leave the running ChatGPT desktop app unchanged",
     )
 
     bridge = subparsers.add_parser("bridge", parents=[json_parent], help="set up or inspect the VS Code bridge")
@@ -107,15 +113,27 @@ def main(argv: Optional[list[str]] = None) -> int:
             previous = store.switch(args.name)
             profile = store.profile(args.name)
             vscode_refresh = "disabled"
+            chatgpt_refresh = "unchanged" if previous == args.name else "disabled"
+            request = None
             if previous == args.name:
                 vscode_refresh = "unchanged"
             elif args.refresh_vscode:
                 try:
-                    request_client_sync(store.home, args.name)
+                    request = request_client_sync(store.home, args.name)
                     vscode_refresh = "requested"
                 except OSError:
                     vscode_refresh = "failed"
-            payload = {"previous": previous, "profile": profile.as_dict(), "vscode_refresh": vscode_refresh}
+            if previous != args.name and not args.no_restart_chatgpt:
+                result = restart_chatgpt_desktop()
+                chatgpt_refresh = result.status
+                if request is not None:
+                    try:
+                        record_chatgpt_refresh(request, result)
+                    except OSError:
+                        pass
+                if result.status == "failed":
+                    print(f"Warning: ChatGPT desktop restart failed: {result.detail}", file=sys.stderr)
+            payload = {"previous": previous, "profile": profile.as_dict(), "vscode_refresh": vscode_refresh, "chatgpt_desktop": chatgpt_refresh}
             return _success(args, payload, lambda: print(f"Switched {previous or 'none'} to {args.name}."))
 
         if args.command == "bridge":
@@ -132,7 +150,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 "active": store.active(),
                 "last_switch": result.profile if result else None,
                 "vscode": vscode_acknowledgements(result) if result else [],
-                "chatgpt_desktop": "unsupported",
+                "chatgpt_desktop": chatgpt_refresh_status(result) if result else "unknown",
                 "codex_cli": "existing sessions are not refreshed",
             }
             return _success(args, payload, lambda: print(json.dumps(payload, sort_keys=True)))
@@ -147,11 +165,18 @@ def main(argv: Optional[list[str]] = None) -> int:
                 on_line=lambda value: print(value, file=sys.stderr),
             )
             try:
-                request_client_sync(store.home, args.name)
+                request = request_client_sync(store.home, args.name)
                 vscode_refresh = "requested"
             except OSError:
+                request = None
                 vscode_refresh = "failed"
-            payload = {"profile": profile.as_dict(), "login": result.as_dict(), "vscode_refresh": vscode_refresh}
+            desktop_result = restart_chatgpt_desktop()
+            if request is not None:
+                try:
+                    record_chatgpt_refresh(request, desktop_result)
+                except OSError:
+                    pass
+            payload = {"profile": profile.as_dict(), "login": result.as_dict(), "vscode_refresh": vscode_refresh, "chatgpt_desktop": desktop_result.status}
             return _success(args, payload, lambda: print(f"Added {args.name} and made it active."))
 
         if args.command == "rename":
