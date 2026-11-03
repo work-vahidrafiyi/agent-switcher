@@ -146,7 +146,8 @@ def test_download_verifies_digest_and_safely_extracts_linux_binary(tmp_path):
     )
 
     assert prepared.executable.read_bytes() == b"new executable"
-    assert prepared.executable.stat().st_mode & 0o100
+    if os.name != "nt":
+        assert prepared.executable.stat().st_mode & 0o100
     assert progress[-1] == 100
 
 
@@ -242,7 +243,8 @@ def test_staged_update_atomically_replaces_target_without_restart(tmp_path):
     apply_staged_update(0, staged, target, work_dir, restart=False)
 
     assert target.read_bytes() == b"new version"
-    assert target.stat().st_mode & 0o100
+    if os.name != "nt":
+        assert target.stat().st_mode & 0o100
     assert not work_dir.exists()
 
 
