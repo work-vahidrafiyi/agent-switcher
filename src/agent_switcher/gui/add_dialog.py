@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from agent_switcher.core.store import Store, StoreError
-from agent_switcher.core.providers.base import LoginMode
+from agent_switcher.core.providers.base import AccountLoginMode
 from agent_switcher.core.dependencies import find_codex_executable
 
 from .workers import CodexInstallWorker, LoginWorker
@@ -41,6 +41,7 @@ class AddAccountDialog(QDialog):
         parent: Optional[QWidget] = None,
         *,
         on_suppress_ip_guard: Optional[Callable[[], None]] = None,
+        reconnect_name: Optional[str] = None,
     ) -> None:
         super().__init__(parent)
         self.store = store
@@ -48,8 +49,10 @@ class AddAccountDialog(QDialog):
         self.worker: Optional[LoginWorker] = None
         self.install_worker: Optional[CodexInstallWorker] = None
         self.result_name: Optional[str] = None
+        self.reconnect_name = reconnect_name
+        self._closing = False
 
-        self.setWindowTitle(tr("Add account"))
+        self.setWindowTitle(tr("Reconnect ChatGPT") if reconnect_name else tr("Add account"))
         self.setModal(True)
         self.setMinimumWidth(500)
 
@@ -58,13 +61,17 @@ class AddAccountDialog(QDialog):
         root.setSpacing(12)
         self.help_button = add_context_help(root, "add_account", self)
 
-        intro = QLabel(tr("Give the account a name, then choose how to sign in."))
+        intro = QLabel(tr(
+            "Sign in again to renew this ChatGPT connection." if reconnect_name
+            else "Give the account a name, then choose how to sign in."
+        ))
         intro.setWordWrap(True)
         root.addWidget(intro)
 
         name_row = QHBoxLayout()
         name_row.addWidget(QLabel(tr("Name")))
-        self.name_edit = QLineEdit(self._default_profile_name())
+        self.name_edit = QLineEdit(reconnect_name or self._default_profile_name())
+        self.name_edit.setReadOnly(reconnect_name is not None)
         self.name_edit.setPlaceholderText(tr("work"))
         name_row.addWidget(self.name_edit, 1)
         root.addLayout(name_row)
@@ -78,8 +85,15 @@ class AddAccountDialog(QDialog):
         self.device_radio = QRadioButton(tr("Device code"))
         self.device_radio.setToolTip(tr("Show a link and one-time code"))
         mode_row.addWidget(self.device_radio)
+        self.chatgpt_radio = QRadioButton(tr("ChatGPT"))
+        self.chatgpt_radio.setToolTip(tr("Connect Agent Switcher to your ChatGPT account"))
+        mode_row.addWidget(self.chatgpt_radio)
         mode_row.addStretch(1)
-        root.addLayout(mode_row)
+        mode_widget = QWidget()
+        mode_row.setContentsMargins(0, 0, 0, 0)
+        mode_widget.setLayout(mode_row)
+        mode_widget.setVisible(reconnect_name is None)
+        root.addWidget(mode_widget)
 
         self.start_button = QPushButton(tr("Start sign-in"))
         set_action_icon(self.start_button, "fa5s.sign-in-alt")
@@ -161,6 +175,16 @@ class AddAccountDialog(QDialog):
         set_action_icon(self.close_button, "fa5s.times")
         self.close_button.clicked.connect(self.reject)
         root.addWidget(self.close_button)
+        self.chatgpt_radio.toggled.connect(self._update_login_method)
+        if reconnect_name:
+            self.chatgpt_radio.setChecked(True)
+
+    def _update_login_method(self, chatgpt: bool) -> None:
+        self.start_button.setText(tr("Continue with ChatGPT" if chatgpt else "Start sign-in"))
+        self.raw_toggle.setVisible(not chatgpt)
+        self.raw_output.hide()
+        self.steps_widget.hide()
+        self.status_label.clear()
 
     def _default_profile_name(self) -> str:
         existing = set(self.store.profiles())
@@ -176,12 +200,15 @@ class AddAccountDialog(QDialog):
         except StoreError as exc:
             self.status_label.setText(tr(str(exc)))
             return
-        if name in self.store.profiles():
+        if not self.reconnect_name and name in self.store.profiles():
             self.status_label.setText(tr("{name} already exists. Pick another name.", name=name))
             return
 
         self.result_name = name
-        mode: LoginMode = "browser" if self.browser_radio.isChecked() else "device"
+        if self.chatgpt_radio.isChecked():
+            self._start_login(name, "chatgpt")
+            return
+        mode: AccountLoginMode = "browser" if self.browser_radio.isChecked() else "device"
         if find_codex_executable() is None:
             answer = show_message(
                 self,
@@ -208,9 +235,10 @@ class AddAccountDialog(QDialog):
         self.name_edit.setEnabled(enabled)
         self.browser_radio.setEnabled(enabled)
         self.device_radio.setEnabled(enabled)
+        self.chatgpt_radio.setEnabled(enabled)
         self.start_button.setEnabled(enabled)
 
-    def _start_codex_install(self, name: str, mode: LoginMode) -> None:
+    def _start_codex_install(self, name: str, mode: AccountLoginMode) -> None:
         self._set_form_enabled(False)
         self.start_button.setText(tr("Installing Codex..."))
         self.status_label.setText(tr("Downloading the official Codex CLI installer from OpenAI..."))
@@ -223,7 +251,7 @@ class AddAccountDialog(QDialog):
         self.install_worker.finished.connect(self.install_worker.deleteLater)
         self.install_worker.start()
 
-    def _on_codex_installed(self, name: str, mode: LoginMode) -> None:
+    def _on_codex_installed(self, name: str, mode: AccountLoginMode) -> None:
         self.install_worker = None
         self.progress.hide()
         self._start_login(name, mode)
@@ -235,14 +263,11 @@ class AddAccountDialog(QDialog):
         self.start_button.setText(tr("Try again"))
         self._set_form_enabled(True)
 
-    def _start_login(self, name: str, mode: LoginMode) -> None:
-        self.name_edit.setEnabled(False)
-        self.browser_radio.setEnabled(False)
-        self.device_radio.setEnabled(False)
-        self.start_button.setEnabled(False)
+    def _start_login(self, name: str, mode: AccountLoginMode) -> None:
+        self._set_form_enabled(False)
         self.url_edit.clear()
         self.code_label.setText("------")
-        if mode == "browser":
+        if mode != "device":
             self.start_button.setText(tr("Waiting for browser..."))
             self.steps_widget.hide()
             self.status_label.setText(tr("Waiting for browser sign-in to complete..."))
@@ -254,23 +279,29 @@ class AddAccountDialog(QDialog):
             self.steps_widget.show()
             self.status_label.setText(tr("Starting device sign-in..."))
 
-        self.worker = LoginWorker(self.store, name, mode)
+        self.worker = LoginWorker(self.store, name, mode, reconnect=self.reconnect_name is not None)
         self.worker.url_ready.connect(self.on_url)
         self.worker.code_ready.connect(self.on_code)
         self.worker.line_ready.connect(self.on_line)
         self.worker.egress_attention.connect(self.on_egress_attention)
         self.worker.succeeded.connect(self.on_success)
         self.worker.failed.connect(self.on_failure)
+        self.worker.finished.connect(self._on_login_finished)
         self.worker.finished.connect(self.worker.deleteLater)
         self.worker.start()
 
     def on_egress_attention(self, result: object) -> None:
-        if self.worker is not None:
+        if self.worker is not None and not self._closing:
             self.worker.resolve_egress(
                 confirm_egress(self.store, result, self, self.on_suppress_ip_guard)
             )
 
     def on_url(self, url: str) -> None:
+        if self._closing:
+            return
+        if self.chatgpt_radio.isChecked():
+            self.open_url_for_chatgpt(url)
+            return
         self.url_edit.setText(url)
         self.url_widget.show()
         self.steps_widget.show()
@@ -290,14 +321,23 @@ class AddAccountDialog(QDialog):
         self.raw_output.append(line)
 
     def on_success(self, _profile: object, _result: object) -> None:
-        self.worker = None
-        self.accept()
+        if not self._closing:
+            self.accept()
 
     def on_failure(self, error: str) -> None:
-        self.worker = None
+        if self._closing:
+            return
+        if self.chatgpt_radio.isChecked():
+            self.url_edit.clear()
+            self.steps_widget.hide()
         self.status_label.setText(tr(error or "Sign-in failed."))
         self.start_button.setText(tr("Try again"))
         self._set_form_enabled(True)
+
+    def _on_login_finished(self) -> None:
+        self.worker = None
+        if self._closing:
+            super().reject()
 
     def toggle_raw_output(self) -> None:
         visible = not self.raw_output.isVisible()
@@ -315,15 +355,31 @@ class AddAccountDialog(QDialog):
         if url:
             QDesktopServices.openUrl(QUrl(url))
 
+    def open_url_for_chatgpt(self, url: str) -> None:
+        self.url_edit.setText(url)
+        self.url_heading.setText(tr("Browser did not open? Use this link"))
+        self.url_widget.show()
+        self.code_widget.hide()
+        self.steps_widget.show()
+        QDesktopServices.openUrl(QUrl(url))
+
     def reject(self) -> None:
         if self.install_worker is not None and self.install_worker.isRunning():
             self.install_worker.cancel()
             self.install_worker.wait(3000)
         if self.worker is not None and self.worker.isRunning():
+            self._closing = True
             self.worker.cancel()
-            self.worker.wait(3000)
+            self.close_button.setEnabled(False)
+            self.url_edit.clear()
+            self.steps_widget.hide()
+            self.status_label.setText(tr("Cancelling sign-in..."))
+            return
         super().reject()
 
     def closeEvent(self, event) -> None:
         self.reject()
-        event.accept()
+        if self.worker is not None and self.worker.isRunning():
+            event.ignore()
+        else:
+            event.accept()

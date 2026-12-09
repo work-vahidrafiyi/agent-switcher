@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from filelock import FileLock, Timeout
+
+from .chatgpt import USAGE_MESSAGE, connection_identity, read_connection, write_connection
 from .identity import Identity
 from .files import atomic_write
 from .activity_log import ActivityLog
@@ -30,14 +33,18 @@ class Profile:
     active: bool
     path: Path
     identity: Identity
+    chatgpt_connected: bool = False
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        data = {
             "name": self.name,
             "active": self.active,
             "path": str(self.path),
             "identity": self.identity.as_dict(),
         }
+        if self.chatgpt_connected:
+            data["sign_in_method"] = "chatgpt"
+        return data
 
 
 @dataclass(frozen=True)
@@ -69,6 +76,9 @@ class Store:
         self.home = self.provider.home()
         self.auth_file = self.provider.auth_file()
         self.active_file = self.home / ".active"
+        self.chatgpt_directory = self.home / ".agent-switcher" / "chatgpt"
+        self.chatgpt_active_file = self.chatgpt_directory / ".active"
+        self.chatgpt_lock = FileLock(self.chatgpt_directory / ".lock", timeout=10, mode=0o600)
         self.activity_log = activity_log or ActivityLog.for_provider_home(self.home)
         self.proxy_config = proxy_config or ProxyConfig()
         self.egress_guard = egress_guard or EgressGuard(
@@ -94,23 +104,39 @@ class Store:
         self.validate_name(name)
         return self.home / f"auth.{name}.json"
 
+    def chatgpt_path(self, name: str) -> Path:
+        self.validate_name(name)
+        return self.chatgpt_directory / f"auth.{name}.json"
+
     def validate_name(self, name: str) -> None:
-        if not NAME_RE.match(name):
+        if not NAME_RE.fullmatch(name):
             raise StoreError("Profile names may contain only letters, digits, dot, dash, or underscore.")
 
     def profiles(self) -> list[str]:
         if not self.home.is_dir():
             return []
-        names = []
-        for entry in self.home.iterdir():
-            match = PROFILE_RE.match(entry.name)
-            if match and entry.is_file():
-                names.append(match.group(1))
+        names = set()
+        for directory in (self.home, self.chatgpt_directory):
+            if directory.is_dir():
+                for entry in directory.iterdir():
+                    match = PROFILE_RE.fullmatch(entry.name)
+                    if match and entry.is_file():
+                        names.add(match.group(1))
         return sorted(names)
 
     def active(self) -> Optional[str]:
+        name = self._read_active(self.chatgpt_active_file)
+        if name and NAME_RE.fullmatch(name) and self.chatgpt_path(name).is_file():
+            return name
+        return self.codex_active()
+
+    def codex_active(self) -> Optional[str]:
+        return self._read_active(self.active_file)
+
+    @staticmethod
+    def _read_active(path: Path) -> Optional[str]:
         try:
-            value = self.active_file.read_text(encoding="utf-8").strip()
+            value = path.read_text(encoding="utf-8").strip()
         except OSError:
             return None
         return value or None
@@ -122,14 +148,35 @@ class Store:
             return
         self.validate_name(name)
         self._atomic_write(self.active_file, (name + "\n").encode("utf-8"))
+        self._unlink(self.chatgpt_active_file)
 
     def profile(self, name: str) -> Profile:
         path = self.profile_path(name)
-        if not path.is_file():
-            raise StoreError(f"{name} has no saved credentials.")
         active = self.active() == name
-        source = self.auth_file if active and self.auth_file.is_file() else path
+        if not path.is_file():
+            path = self.chatgpt_path(name)
+            if not path.is_file():
+                raise StoreError(f"{name} has no saved credentials.")
+            return Profile(name, active, path, connection_identity(path), chatgpt_connected=True)
+        source = self.auth_file if self.codex_active() == name and self.auth_file.is_file() else path
         return Profile(name=name, active=active, path=path, identity=self.provider.parse_identity(source))
+
+    def save_chatgpt_profile(self, name: str, data: dict, *, reconnect: bool) -> Profile:
+        with self.chatgpt_lock:
+            path = self.chatgpt_path(name)
+            if reconnect:
+                if read_connection(path).get("client_id") != data["client_id"]:
+                    raise StoreError("This ChatGPT registration changed during sign-in. Try again.")
+            elif path.exists() or self.profile_path(name).exists():
+                raise StoreError(f"{name} already exists.")
+            write_connection(path, data)
+            if not reconnect:
+                try:
+                    self._atomic_write(self.chatgpt_active_file, (name + "\n").encode("utf-8"))
+                except OSError:
+                    self._unlink(path)
+                    raise
+        return self.profile(name)
 
     def profile_list(self) -> list[Profile]:
         return [self.profile(name) for name in self.profiles()]
@@ -147,11 +194,13 @@ class Store:
         return self.provider.running_processes()
 
     def fetch_usage(self, profile: Profile) -> Usage:
+        if profile.chatgpt_connected:
+            return Usage.unavailable(USAGE_MESSAGE)
         fetcher = getattr(self.provider, "fetch_usage", None)
         if not callable(fetcher):
             return Usage.unavailable("Usage is not supported by this provider.")
         try:
-            current = self.active()
+            current = self.codex_active()
             active = current == profile.name
             credential_path = self.auth_file if active and self.auth_file.is_file() else profile.path
             usage_profile = Profile(
@@ -171,53 +220,67 @@ class Store:
             return Usage.unavailable(f"Usage is unavailable: {type(exc).__name__}.")
 
     def profile_debug_info(self, profile: Profile) -> ProfileDebugInfo:
+        if profile.chatgpt_connected:
+            return ProfileDebugInfo(account_id=read_connection(profile.path).get("subject"), path=profile.path)
         return ProfileDebugInfo(account_id=read_profile_account_id(profile), path=profile.path)
 
     def sync_live(self) -> Optional[str]:
         """Save live auth.json into the active profile before switching away."""
-        current = self.active()
+        current = self.codex_active()
         if current and self.auth_file.is_file():
             self._atomic_copy(self.auth_file, self.profile_path(current))
             return current
         return None
 
     def switch(self, name: str) -> Optional[str]:
-        target = self.profile_path(name)
-        if not target.is_file():
-            raise StoreError(f"{name} has no saved credentials.")
-
-        self._prepare_file_credentials()
-        previous = self.sync_live()
-        self._atomic_copy(target, self.auth_file)
-        self.set_active(name)
-        self.activity_log.append("switch", {"from": previous, "to": name})
-        return previous
+        try:
+            with self.chatgpt_lock:
+                target = self.profile(name)
+                previous = self.active()
+                if target.chatgpt_connected:
+                    self._atomic_write(self.chatgpt_active_file, (name + "\n").encode("utf-8"))
+                else:
+                    self._prepare_file_credentials()
+                    self.sync_live()
+                    self._atomic_copy(target.path, self.auth_file)
+                    self.set_active(name)
+                self.activity_log.append("switch", {"from": previous, "to": name})
+                return previous
+        except Timeout as exc:
+            raise StoreError("Another Agent Switcher process is updating accounts. Try again.") from exc
 
     def rename(self, old: str, new: str) -> None:
-        old_path = self.profile_path(old)
-        new_path = self.profile_path(new)
-        if not old_path.is_file():
-            raise StoreError(f"{old} has no saved credentials.")
-        if new_path.exists():
-            raise StoreError(f"{new} already exists.")
-        self.home.mkdir(parents=True, exist_ok=True)
-        old_path.replace(new_path)
-        if self.active() == old:
-            self.set_active(new)
-        self.egress_guard.rename_profile(old, new)
+        try:
+            with self.chatgpt_lock:
+                profile = self.profile(old)
+                native_path, connected_path = self.profile_path(new), self.chatgpt_path(new)
+                if native_path.exists() or connected_path.exists():
+                    raise StoreError(f"{new} already exists.")
+                profile.path.replace(connected_path if profile.chatgpt_connected else native_path)
+                if profile.chatgpt_connected and profile.active:
+                    self._atomic_write(self.chatgpt_active_file, (new + "\n").encode("utf-8"))
+                elif not profile.chatgpt_connected and self.codex_active() == old:
+                    self._atomic_write(self.active_file, (new + "\n").encode("utf-8"))
+                self.egress_guard.rename_profile(old, new)
+        except Timeout as exc:
+            raise StoreError("Another Agent Switcher process is updating accounts. Try again.") from exc
 
     def delete(self, name: str) -> None:
-        path = self.profile_path(name)
-        if not path.exists():
-            raise StoreError(f"{name} has no saved credentials.")
-        path.unlink()
-        if self.active() == name:
-            self.set_active(None)
-        self.egress_guard.delete_profile(name)
+        try:
+            with self.chatgpt_lock:
+                profile = self.profile(name)
+                profile.path.unlink()
+                if profile.chatgpt_connected and profile.active:
+                    self._unlink(self.chatgpt_active_file)
+                elif not profile.chatgpt_connected and self.codex_active() == name:
+                    self.set_active(None)
+                self.egress_guard.delete_profile(name)
+        except Timeout as exc:
+            raise StoreError("Another Agent Switcher process is updating accounts. Try again.") from exc
 
     def begin_login(self, name: str) -> LoginTransaction:
         self.validate_name(name)
-        if self.profile_path(name).exists():
+        if self.profile_path(name).exists() or self.chatgpt_path(name).exists():
             raise StoreError(f"{name} already exists.")
 
         self._prepare_file_credentials()
@@ -238,12 +301,16 @@ class Store:
         self._ensure_open(transaction)
         if not self.auth_file.is_file():
             raise StoreError("Login did not create auth.json.")
-        target = self.profile_path(transaction.name)
-        if target.exists():
-            raise StoreError(f"{transaction.name} already exists.")
-        self._atomic_copy(self.auth_file, target)
-        self.set_active(transaction.name)
-        transaction.closed = True
+        try:
+            with self.chatgpt_lock:
+                target = self.profile_path(transaction.name)
+                if target.exists() or self.chatgpt_path(transaction.name).exists():
+                    raise StoreError(f"{transaction.name} already exists.")
+                self._atomic_copy(self.auth_file, target)
+                self.set_active(transaction.name)
+                transaction.closed = True
+        except Timeout as exc:
+            raise StoreError("Another Agent Switcher process is updating accounts. Try again.") from exc
         return self.profile(transaction.name)
 
     def rollback_login(self, transaction: LoginTransaction) -> None:

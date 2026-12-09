@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
+import webbrowser
 from pathlib import Path
 from typing import Any, Optional
 
 from . import __version__
-from .core.login import DeviceLoginManager, LoginError
+from .core.chatgpt import (
+    RESOURCE, ChatGPTError, ChatGPTLogin, access_token, choose_model,
+)
+from .core.dependencies import find_codex_executable
+from .core.login import DeviceLogin, DeviceLoginManager, LoginError
 from .core.providers.codex import CodexProvider
 from .core.store import Store, StoreError
 from .core.proxy import load_proxy_config
@@ -63,9 +69,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("clients", parents=[json_parent], help="show the last client refresh request")
 
-    add = subparsers.add_parser("add", parents=[json_parent], help="run device auth and save a new profile")
+    add = subparsers.add_parser("add", parents=[json_parent], help="sign in and save a new profile")
     add.add_argument("name")
+    add.add_argument("--method", choices=("device", "browser", "chatgpt"), default="device")
     add.add_argument("--allow-ip-change", action="store_true", help="continue once and trust a changed public IP")
+
+    reconnect = subparsers.add_parser("reconnect", parents=[json_parent], help="sign in again to a saved ChatGPT connection")
+    reconnect.add_argument("name")
+    reconnect.add_argument("--allow-ip-change", action="store_true")
+
+    run = subparsers.add_parser("run", help="launch Codex with a saved ChatGPT connection")
+    run.add_argument("name", nargs="?", help="profile name (defaults to the selected profile)")
+    run.add_argument("--prompt", help="run one non-interactive, read-only Codex turn")
+    run.add_argument("--allow-ip-change", action="store_true")
 
     subparsers.add_parser("current", parents=[json_parent], help="show the active profile")
 
@@ -81,6 +97,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) == 3 and argv[0] == "_chatgpt-token":
+        return _print_chatgpt_token(Path(argv[1]), argv[2])
     args = build_parser().parse_args(argv)
     store = Store(CodexProvider())
     settings_path = store.activity_log.path.parent / "settings.json"
@@ -93,7 +112,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             for profile in store.profile_list():
                 item = profile.as_dict()
                 if args.details:
-                    _check_egress_cli(store, profile.name, "usage_check", args.allow_ip_change)
+                    if not profile.chatgpt_connected:
+                        _check_egress_cli(store, profile.name, "usage_check", args.allow_ip_change)
                     item["usage"] = store.fetch_usage(profile).as_dict()
                 profiles.append(item)
             return _success(args, {"profiles": profiles, "active": store.active()}, _print_list, profiles, store.active())
@@ -104,6 +124,14 @@ def main(argv: Optional[list[str]] = None) -> int:
             return _success(args, payload, _print_current, profile)
 
         if args.command == "switch":
+            target = store.profile(args.name)
+            if target.chatgpt_connected:
+                previous = store.switch(args.name)
+                payload = {
+                    "previous": previous, "profile": store.profile(args.name).as_dict(),
+                    "vscode_refresh": "not_applicable", "chatgpt_desktop": "not_applicable",
+                }
+                return _success(args, payload, lambda: print(f"Selected {args.name}. Run Codex with asw run."))
             _check_egress_cli(store, args.name, "account_switch", args.allow_ip_change)
             running = store.running_processes()
             if running:
@@ -144,7 +172,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if args.command == "clients":
             result = latest_client_sync(store.home)
-            if result is not None and result.profile != store.active():
+            if result is not None and result.profile != store.codex_active():
                 result = None
             payload = {
                 "active": store.active(),
@@ -157,7 +185,12 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if args.command == "add":
             _check_egress_cli(store, args.name, "login", args.allow_ip_change)
-            manager = DeviceLoginManager(store)
+            if args.method == "chatgpt":
+                profile = ChatGPTLogin(store).sign_in(args.name, _open_chatgpt_browser)
+                return _success(args, {"profile": profile.as_dict()}, lambda: print(f"Connected {args.name} with ChatGPT."))
+            manager = DeviceLoginManager(store) if args.method == "device" else DeviceLoginManager(
+                store, runner=DeviceLogin(store.provider, mode="browser", proxy_config=store.proxy_config),
+            )
             profile, result = manager.add_profile(
                 args.name,
                 on_url=lambda value: print(f"Verification URL: {value}", file=sys.stderr),
@@ -179,6 +212,18 @@ def main(argv: Optional[list[str]] = None) -> int:
             payload = {"profile": profile.as_dict(), "login": result.as_dict(), "vscode_refresh": vscode_refresh, "chatgpt_desktop": desktop_result.status}
             return _success(args, payload, lambda: print(f"Added {args.name} and made it active."))
 
+        if args.command == "reconnect":
+            _check_egress_cli(store, args.name, "login", args.allow_ip_change)
+            profile = ChatGPTLogin(store).sign_in(args.name, _open_chatgpt_browser, reconnect=True)
+            return _success(args, {"profile": profile.as_dict()}, lambda: print(f"Reconnected {args.name} with ChatGPT."))
+
+        if args.command == "run":
+            profile = store.profile(args.name) if args.name else store.current_profile()
+            if profile is None or not profile.chatgpt_connected:
+                raise StoreError("Choose a profile connected with ChatGPT. Native Codex profiles use the codex command.")
+            _check_egress_cli(store, profile.name, "chatgpt_run", args.allow_ip_change)
+            return _run_chatgpt_codex(store, profile.name, args.prompt)
+
         if args.command == "rename":
             store.rename(args.old, args.new)
             return _success(args, {"old": args.old, "new": args.new}, lambda: print(f"Renamed {args.old} to {args.new}."))
@@ -192,12 +237,66 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     except StoreError as exc:
         return _error(args, EXIT_USER, str(exc))
-    except LoginError as exc:
+    except (LoginError, ChatGPTError) as exc:
         return _error(args, EXIT_PROVIDER, str(exc))
     except KeyboardInterrupt:
         return _error(args, EXIT_PROVIDER, "Cancelled")
 
     return _error(args, EXIT_USER, "Unknown command.")
+
+
+def _open_chatgpt_browser(url: str) -> None:
+    if not webbrowser.open(url):
+        print(f"Open this sign-in link in your browser: {url}", file=sys.stderr)
+
+
+def _print_chatgpt_token(home: Path, name: str) -> int:
+    try:
+        store = Store(CodexProvider(home))
+        settings = store.activity_log.path.parent / "settings.json"
+        store.set_proxy_config(load_proxy_config(settings))
+        store.set_egress_guard_enabled(_load_ip_guard_enabled(settings))
+        _check_egress_cli(store, name, "chatgpt_run", False)
+        print(access_token(store, name))
+        return EXIT_OK
+    except (ChatGPTError, StoreError) as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_PROVIDER
+
+
+def _run_chatgpt_codex(store: Store, name: str, prompt: Optional[str]) -> int:
+    executable = find_codex_executable()
+    if not executable:
+        raise ChatGPTError("Install the official Codex CLI before using asw run.")
+    model = choose_model(store, name, access_token(store, name))
+    helper = ["-m", "agent_switcher", "_chatgpt-token", str(store.home.resolve()), name]
+    provider = "model_providers.openai_chatgpt_plan"
+    overrides = {
+        "model_provider": "openai_chatgpt_plan",
+        f"{provider}.name": "ChatGPT plan",
+        f"{provider}.base_url": RESOURCE,
+        f"{provider}.wire_api": "responses",
+        f"{provider}.supports_websockets": False,
+        f"{provider}.auth.command": sys.executable,
+        f"{provider}.auth.args": helper,
+        f"{provider}.auth.timeout_ms": 25000,
+    }
+    command = [executable]
+    if prompt is not None:
+        command.extend(("exec", "--disable", "plugins", "-c", 'approval_policy="never"'))
+    for key, value in overrides.items():
+        command.extend(("-c", f"{key}={json.dumps(value, ensure_ascii=False)}"))
+    command.extend(("--model", model))
+    if prompt is not None:
+        command.extend(("--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--", prompt))
+    runtime = store.chatgpt_directory / "codex"
+    try:
+        runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+        env = store.proxy_config.subprocess_environment(CODEX_HOME=str(runtime.resolve()))
+        stdin = subprocess.DEVNULL if prompt is not None else None
+        return subprocess.call(command, env=env, stdin=stdin)
+    except OSError as exc:
+        raise ChatGPTError("Could not start Codex.") from exc
 
 
 def _check_egress_cli(store: Store, profile: str, purpose: str, allow_change: bool) -> None:
@@ -257,6 +356,8 @@ def _print_list(profiles: list[dict[str, Any]], active: Optional[str]) -> None:
         marker = "*" if profile["active"] else " "
         identity = profile["identity"]
         parts = [value for value in (identity["email"], identity["plan"]) if value]
+        if profile.get("sign_in_method") == "chatgpt":
+            parts.append("Sign in with ChatGPT")
         if identity["refreshed"]:
             parts.append(f"refreshed {identity['refreshed']}")
         suffix = f" - {'; '.join(parts)}" if parts else ""
@@ -289,6 +390,8 @@ def _print_current(profile) -> None:
         return
     identity = profile.identity
     parts = [value for value in (identity.email, identity.plan) if value]
+    if profile.chatgpt_connected:
+        parts.append("Sign in with ChatGPT")
     if identity.refreshed:
         parts.append(f"refreshed {identity.refreshed}")
     suffix = f" - {'; '.join(parts)}" if parts else ""

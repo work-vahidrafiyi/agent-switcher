@@ -30,8 +30,8 @@ jobs:
       - name: Install build dependencies
         run: python -m pip install '.[dev]' pyinstaller
 
-      - name: Test update and client refresh paths
-        run: python -m pytest -q tests/test_updater.py tests/test_chatgpt_desktop.py tests/test_client_sync.py
+      - name: Test update, client refresh, and ChatGPT sign-in
+        run: python -m pytest -q tests/test_updater.py tests/test_chatgpt_desktop.py tests/test_client_sync.py tests/test_chatgpt_connection.py
 
       - name: Smoke-test Windows ChatGPT detection
         if: runner.os == 'Windows'

@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 
 LoginMode = Literal["device", "browser"]
+AccountLoginMode = Literal["device", "browser", "chatgpt"]
 
 
 class Provider(Protocol):

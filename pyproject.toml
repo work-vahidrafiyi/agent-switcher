@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-switcher"
-version = "1.6.3"
+version = "1.7.0"
 description = "Switch and monitor multiple OpenAI Codex accounts from one app."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -18,6 +18,8 @@ dependencies = [
   "pyqtdarktheme-fork>=2.3.2; python_version >= '3.12'",
   "qtawesome>=1.3",
   "pynput>=1.7",
+  "PyJWT[crypto]>=2.10,<3",
+  "filelock>=3.16,<4",
 ]
 
 [project.optional-dependencies]

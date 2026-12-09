@@ -180,6 +180,7 @@ def test_desktop_discovered_codex_adds_its_nvm_node_directory_to_path(tmp_path, 
 
     monkeypatch.setenv("NVM_DIR", str(tmp_path))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     monkeypatch.setattr("agent_switcher.core.login.shutil.which", lambda _name: None)
 
     runner = DeviceLogin(CodexProvider(home=tmp_path / "codex-home"))

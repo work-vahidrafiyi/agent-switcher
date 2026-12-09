@@ -194,11 +194,28 @@ asw gui
 
 After opening the GUI, you can close the main window and keep Agent Switcher ready in the system tray.
 
+### Sign in with ChatGPT
+
+In **Add account**, choose **ChatGPT**, then **Continue with ChatGPT**. Approve
+the connection in your browser. Expand the saved account to test a short
+request using your plan, reconnect, or manage usage in ChatGPT.
+
+```shell
+asw add work --method chatgpt
+asw run work
+asw reconnect work
+```
+
+Selecting a connected account makes it the default for `asw run`. This command
+uses a recent Codex CLI with command-backed provider authentication. Browser and
+Device code accounts continue to apply to the standard Codex CLI, VS Code, and
+ChatGPT Desktop. Numeric quota checks and Smart pick use those native accounts.
+
 ### Running clients after a switch
 
 The GUI attempts to install its bundled VS Code bridge locally when it opens; no
 Node.js or network download is needed. The bridge needs one VS Code extension-host
-restart after its first installation. Every actual account switch sends a small
+restart after its first installation. Switching native Codex accounts sends a small
 notification. If Codex is active in VS Code, the bridge restarts the extension
 host once to make Codex read the selected account. The GUI warns when it detects
 a running Codex process. Editor windows stay

@@ -5,6 +5,18 @@ This file lists the changes users will notice in each Agent Switcher release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-09
+
+### Added
+
+- Choose **Continue with ChatGPT** when adding an account to connect Agent Switcher through OpenAI's sign-in flow. Browser login and Device code remain available.
+- Select connected accounts from the app, tray, or quick switch. Expand a connected account to test it, reconnect, or open ChatGPT usage settings.
+- Run Codex with a connected account using `asw run`. The command uses that account's ChatGPT plan and renews its credentials as needed.
+
+### Compatibility
+
+- Native Codex login continues to handle the VS Code and ChatGPT Desktop account switch and in-app quota counters. For connected accounts, quota controls are available in ChatGPT settings.
+
 ## [1.6.3] - 2026-11-03
 
 ### Fixed

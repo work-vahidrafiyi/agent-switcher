@@ -40,7 +40,7 @@ from .profile_row import ProfileRow
 from .settings import DEFAULT_SETTINGS, GuiSettings, SettingsStore
 from .dialogs import AboutDialog, HistoryDialog, SettingsDialog, TransparencyDialog
 from .tray import TrayController
-from .workers import ChatGPTRestartWorker, EgressCheckWorker, UpdateCheckWorker, UpdateDownloadWorker, UsageRefreshWorker
+from .workers import ChatGPTRestartWorker, ChatGPTTestWorker, EgressCheckWorker, UpdateCheckWorker, UpdateDownloadWorker, UsageRefreshWorker
 from .hotkey import GlobalHotkeyController
 from .quick_switch import QuickSwitchPopup
 from .window_surface import create_shadowed_surface
@@ -63,6 +63,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.store = store
+        self.chatgpt_test_worker: Optional[ChatGPTTestWorker] = None
         self.platform = platform
         self.settings = settings
         self.settings_store = settings_store or SettingsStore(store.activity_log.path.parent / "settings.json")
@@ -262,6 +263,8 @@ class MainWindow(QMainWindow):
                     expanded=profile.name in expanded,
                     offline_mode=self.settings.offline_mode,
                     usage_history=self.store.activity_log.usage_history(profile.name, 20),
+                    on_reconnect=self.reconnect_chatgpt,
+                    on_test=self.test_chatgpt,
                 )
                 row.set_loading(profile.name in self.usage_inflight)
                 self.rows[profile.name] = row
@@ -281,7 +284,7 @@ class MainWindow(QMainWindow):
             return
         if self.usage_worker is not None:
             return
-        profiles = self.store.profile_list()
+        profiles = [profile for profile in self.store.profile_list() if not profile.chatgpt_connected]
         if not profiles:
             return
 
@@ -297,6 +300,9 @@ class MainWindow(QMainWindow):
             profile = self.store.profile(name)
         except StoreError as exc:
             self.notify(str(exc))
+            return
+        if profile.chatgpt_connected:
+            self.rows[name].set_expanded(True)
             return
         self._start_usage_refresh([profile])
 
@@ -365,6 +371,14 @@ class MainWindow(QMainWindow):
         if self.switch_egress_worker is not None:
             self.notify(tr("A network safety check is already in progress."))
             return
+        try:
+            profile = self.store.profile(name)
+        except StoreError as exc:
+            self.notify(tr(str(exc)))
+            return
+        if profile.chatgpt_connected:
+            self._complete_switch(name, chatgpt_connected=True)
+            return
         running = self.store.running_processes()
         if running:
             answer = show_message(
@@ -408,7 +422,7 @@ class MainWindow(QMainWindow):
     def on_switch_egress_finished(self) -> None:
         self.switch_egress_worker = None
 
-    def _complete_switch(self, name: str) -> None:
+    def _complete_switch(self, name: str, *, chatgpt_connected: bool = False) -> None:
         try:
             previous = self.store.switch(name)
         except StoreError as exc:
@@ -416,6 +430,9 @@ class MainWindow(QMainWindow):
             return
 
         self.reload()
+        if chatgpt_connected:
+            self.notify(tr("Selected {profile}. Run Codex with asw run.", profile=name))
+            return
         if previous == name:
             self.notify(tr("Switched to {profile}. Codex will use it on next launch.", profile=name))
             return
@@ -480,6 +497,11 @@ class MainWindow(QMainWindow):
         if dialog.exec() == AddAccountDialog.DialogCode.Accepted:
             name = dialog.result_name or tr("new account")
             self.reload()
+            profile = self.store.profile(name)
+            if profile.chatgpt_connected:
+                self.rows[name].set_expanded(True)
+                self.notify(tr("Connected {profile} with ChatGPT.", profile=name))
+                return
             request = None
             try:
                 request = request_client_sync(self.store.home, name)
@@ -488,6 +510,47 @@ class MainWindow(QMainWindow):
                 self.notify(tr("Added {profile} and made it active. VS Code refresh could not be requested.", profile=name))
             self._start_chatgpt_restart(request)
             self.refresh_all_usage()
+
+    def reconnect_chatgpt(self, name: str) -> None:
+        dialog = AddAccountDialog(
+            self.store, self, reconnect_name=name,
+            on_suppress_ip_guard=self.suppress_ip_guard_warnings,
+        )
+        if dialog.exec() == AddAccountDialog.DialogCode.Accepted:
+            self.reload()
+            self.notify(tr("Connected {profile} with ChatGPT.", profile=name))
+
+    def test_chatgpt(self, name: str) -> None:
+        if self.settings.offline_mode or self.chatgpt_test_worker is not None:
+            return
+        if self.switch_egress_worker is not None:
+            self.notify(tr("A network safety check is already in progress."))
+            return
+        self.notify(tr("Testing the ChatGPT connection for {profile}...", profile=name))
+        worker = EgressCheckWorker(self.store, name, "chatgpt_test")
+        self.switch_egress_worker = worker
+        worker.checked.connect(self._on_chatgpt_test_egress)
+        worker.finished.connect(self.on_switch_egress_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_chatgpt_test_egress(self, result: object) -> None:
+        if not confirm_egress(self.store, result, self, self.suppress_ip_guard_warnings):
+            self.notify(tr("ChatGPT connection test cancelled."))
+            return
+        name = result.profile
+        worker = ChatGPTTestWorker(self.store, name)
+        self.chatgpt_test_worker = worker
+        worker.succeeded.connect(lambda model: self.notify(
+            tr("ChatGPT connection verified for {profile} ({model}).", profile=name, model=model)
+        ))
+        worker.failed.connect(lambda error: self.notify(tr(error)))
+        worker.finished.connect(self._on_chatgpt_test_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_chatgpt_test_finished(self) -> None:
+        self.chatgpt_test_worker = None
 
     def rename_profile(self, name: str) -> None:
         new_name, ok = TextPrompt.get_text(self, tr("Rename account"), tr("New name:"), name)
@@ -503,11 +566,16 @@ class MainWindow(QMainWindow):
         self.reload()
 
     def remove_profile(self, name: str) -> None:
+        profile = self.store.profile(name)
+        message = (
+            "This removes the local profile. To disconnect Agent Switcher, use Sign in with ChatGPT in ChatGPT settings."
+            if profile.chatgpt_connected else "This deletes the saved credential file only. The upstream account is untouched."
+        )
         answer = show_message(
             self,
             QMessageBox.Icon.Question,
             tr("Remove {profile}?", profile=name),
-            tr("This deletes the saved credential file only. The upstream account is untouched."),
+            tr(message),
             QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -715,7 +783,10 @@ class MainWindow(QMainWindow):
             self.notify(tr("A usage refresh is already in progress. Try Smart pick again when it finishes."))
             return
         active = self.store.active()
-        candidates = [name for name in self.store.profiles() if name != active]
+        candidates = [
+            profile.name for profile in self.store.profile_list()
+            if not profile.chatgpt_connected and profile.name != active
+        ]
         if not candidates:
             self.notify(tr("No other saved profile is available for Smart pick."))
             return
@@ -735,7 +806,7 @@ class MainWindow(QMainWindow):
     def complete_smart_pick(self) -> None:
         result = choose_smart_profile(
             self.store.activity_log,
-            self.store.profiles(),
+            [profile.name for profile in self.store.profile_list() if not profile.chatgpt_connected],
             active=self.store.active(),
             minimum_headroom_pct=self.settings.smart_pick_headroom_pct,
             max_age=timedelta(minutes=self.settings.smart_pick_stale_minutes),
@@ -830,6 +901,9 @@ class MainWindow(QMainWindow):
         self.reload()
 
     def quit_app(self) -> None:
+        if self.chatgpt_test_worker is not None and self.chatgpt_test_worker.isRunning():
+            self.notify(tr("Wait for the ChatGPT connection test to finish before quitting."))
+            return
         if self.hotkey_controller is not None:
             self.hotkey_controller.stop()
         if self.usage_worker is not None and self.usage_worker.isRunning():

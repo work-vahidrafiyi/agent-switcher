@@ -4,9 +4,10 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Optional
 
-from PySide6.QtCore import QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPalette, QPen, QPolygonF
+from PySide6.QtCore import QPointF, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QMouseEvent, QPainter, QPaintEvent, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from agent_switcher.core.chatgpt import MANAGE_USAGE_URL
 from agent_switcher.core.store import Profile
 from agent_switcher.core.usage import Usage
 
@@ -47,6 +49,8 @@ class ProfileRow(QFrame):
         expanded: bool = False,
         offline_mode: bool = False,
         usage_history: Optional[list[dict]] = None,
+        on_reconnect: Optional[Callable[[str], None]] = None,
+        on_test: Optional[Callable[[str], None]] = None,
     ) -> None:
         super().__init__()
         self.profile = profile
@@ -76,6 +80,7 @@ class ProfileRow(QFrame):
         text_box.setSpacing(2)
         title_row = QHBoxLayout()
         name = QLabel(profile.name)
+        name.setTextFormat(Qt.TextFormat.PlainText)
         font = name.font()
         font.setBold(True)
         name.setFont(font)
@@ -91,6 +96,7 @@ class ProfileRow(QFrame):
         text_box.addLayout(title_row)
 
         meta = QLabel(self._metadata(profile))
+        meta.setTextFormat(Qt.TextFormat.PlainText)
         meta.setForegroundRole(QPalette.ColorRole.PlaceholderText)
         meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         text_box.addWidget(meta)
@@ -107,6 +113,8 @@ class ProfileRow(QFrame):
         self.refresh_button = self._icon_button("fa5s.sync-alt", tr("Refresh this account"))
         self.refresh_button.clicked.connect(lambda: on_refresh(profile.name))
         header.addWidget(self.refresh_button)
+        self.refresh_button.setVisible(not profile.chatgpt_connected)
+        self.test_button = None
 
         if not profile.active:
             switch_button = self._icon_button("fa5s.exchange-alt", tr("Switch to this account"))
@@ -136,6 +144,43 @@ class ProfileRow(QFrame):
         details_layout.setContentsMargins(0 if is_rtl() else 20, 0, 20 if is_rtl() else 0, 0)
         details_layout.setSpacing(8)
         details_layout.addWidget(separator)
+
+        if profile.chatgpt_connected:
+            actions = QHBoxLayout()
+            manage = self._text_button("fa5s.external-link-alt", "Manage usage")
+            manage.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(MANAGE_USAGE_URL)))
+            actions.addWidget(manage)
+            if on_test is not None:
+                self.test_button = self._text_button("fa5s.vial", "Test connection")
+                self.test_button.setToolTip(tr("Send a short request using this ChatGPT plan"))
+                self.test_button.clicked.connect(lambda: on_test(profile.name))
+                actions.addWidget(self.test_button)
+            if on_reconnect is not None:
+                reconnect = self._text_button("fa5s.sync-alt", "Reconnect ChatGPT")
+                reconnect.clicked.connect(lambda: on_reconnect(profile.name))
+                actions.addWidget(reconnect)
+            actions.addStretch(1)
+            details_layout.addLayout(actions)
+            terminal_row = QHBoxLayout()
+            flags_end = "-- " if profile.name.startswith("-") else ""
+            command = f"asw run {flags_end}{profile.name}"
+            command_label = QLabel(command)
+            command_label.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+            command_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            terminal_row.addWidget(command_label, 1)
+            copy_button = self._icon_button("fa5s.copy", tr("Copy Codex command"))
+            copy_button.clicked.connect(lambda: QApplication.clipboard().setText(command))
+            terminal_row.addWidget(copy_button)
+            debug_button = self._icon_button("fa5s.info-circle", tr("Copy debug info"))
+            debug_button.clicked.connect(lambda: on_copy_debug(profile))
+            terminal_row.addWidget(debug_button)
+            details_layout.addLayout(terminal_row)
+            root.addWidget(self.details)
+            self.status_dot.setStyleSheet("background-color: palette(highlight); border: none; border-radius: 5px;")
+            self.status_dot.setToolTip(tr("Sign in with ChatGPT"))
+            self.set_expanded(expanded)
+            self.set_offline_mode(offline_mode)
+            return
 
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
@@ -177,6 +222,8 @@ class ProfileRow(QFrame):
         self.update_usage(usage)
 
     def set_offline_mode(self, offline: bool) -> None:
+        if self.test_button is not None:
+            self.test_button.setEnabled(not offline)
         self.refresh_button.setEnabled(not offline)
         self.refresh_button.setToolTip(
             tr("Offline mode is on - turn it off in settings to check usage")
@@ -185,7 +232,8 @@ class ProfileRow(QFrame):
         )
 
     def update_usage_history(self, history: list[dict]) -> None:
-        self.sparkline.set_history(history)
+        if not self.profile.chatgpt_connected:
+            self.sparkline.set_history(history)
 
     def set_loading(self, loading: bool) -> None:
         self.loading.setVisible(loading)
@@ -193,6 +241,8 @@ class ProfileRow(QFrame):
             self.loading.setToolTip(tr("Checking usage for {profile}", profile=self.profile.name))
 
     def update_usage(self, usage: Optional[Usage]) -> None:
+        if self.profile.chatgpt_connected:
+            return
         self.usage = usage
         status, color = self._status(usage)
         self.status_dot.setStyleSheet(
@@ -229,7 +279,7 @@ class ProfileRow(QFrame):
         self.update_relative_time()
 
     def update_relative_time(self) -> None:
-        if self.usage is None:
+        if self.profile.chatgpt_connected or self.usage is None:
             return
         checked = tr("Checked {relative}", relative=self._relative_time(self.usage.checked_at))
         if self.usage.available:
@@ -246,7 +296,19 @@ class ProfileRow(QFrame):
         self.details.setVisible(expanded)
         icon_name = "fa5s.chevron-up" if expanded else "fa5s.chevron-down"
         set_action_icon(self.expand_button, icon_name)
-        self.expand_button.setToolTip(tr("Collapse usage details" if expanded else "Expand usage details"))
+        if self.profile.chatgpt_connected:
+            tooltip = "Collapse account actions" if expanded else "Expand account actions"
+        else:
+            tooltip = "Collapse usage details" if expanded else "Expand usage details"
+        self.expand_button.setToolTip(tr(tooltip))
+
+    @staticmethod
+    def _text_button(icon: str, text: str) -> QToolButton:
+        button = QToolButton()
+        set_action_icon(button, icon)
+        button.setText(tr(text))
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        return button
 
     @staticmethod
     def _icon_button(icon_name: str, tooltip: str) -> QToolButton:
@@ -338,6 +400,8 @@ class ProfileRow(QFrame):
     def _metadata(profile: Profile) -> str:
         identity = profile.identity
         parts = [value for value in (identity.email, identity.plan) if value]
+        if profile.chatgpt_connected:
+            parts.append(tr("Sign in with ChatGPT"))
         if identity.refreshed:
             parts.append(tr("refreshed {value}", value=identity.refreshed))
         return " | ".join(parts) if parts else tr("No account details")

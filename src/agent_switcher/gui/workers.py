@@ -6,7 +6,8 @@ from PySide6.QtCore import QThread, Signal
 
 from agent_switcher.core.login import DeviceLogin, DeviceLoginManager, LoginError
 from agent_switcher.core.dependencies import CodexInstaller, DependencyInstallError
-from agent_switcher.core.providers.base import LoginMode
+from agent_switcher.core.chatgpt import ChatGPTError, ChatGPTLogin, test_connection
+from agent_switcher.core.providers.base import AccountLoginMode
 from agent_switcher.core.store import Store, StoreError
 from agent_switcher.core.store import Profile
 from agent_switcher.core.vscode_bridge import ensure_vscode_bridge
@@ -27,15 +28,20 @@ class LoginWorker(QThread):
     failed = Signal(str)
     egress_attention = Signal(object)
 
-    def __init__(self, store: Store, name: str, mode: LoginMode) -> None:
+    def __init__(self, store: Store, name: str, mode: AccountLoginMode, *, reconnect: bool = False) -> None:
         super().__init__()
         self.store = store
         self.name = name
-        self.runner = DeviceLogin(store.provider, mode=mode, proxy_config=store.proxy_config)
+        self.runner = (
+            ChatGPTLogin(store) if mode == "chatgpt"
+            else DeviceLogin(store.provider, mode=mode, proxy_config=store.proxy_config)
+        )
+        self.reconnect = reconnect
         self._egress_decision = threading.Event()
         self._egress_allowed = False
 
     def cancel(self) -> None:
+        self.requestInterruption()
         self._egress_allowed = False
         self._egress_decision.set()
         self.runner.cancel()
@@ -46,6 +52,8 @@ class LoginWorker(QThread):
 
     def run(self) -> None:
         check = self.store.check_egress(self.name, "login")
+        if self.isInterruptionRequested():
+            return
         if check.needs_confirmation:
             self._egress_decision.clear()
             self.egress_attention.emit(check)
@@ -55,21 +63,42 @@ class LoginWorker(QThread):
             if not self._egress_allowed:
                 self.failed.emit(tr("Sign-in was cancelled by IP Guard."))
                 return
-        manager = DeviceLoginManager(self.store, runner=self.runner)
         try:
-            profile, result = manager.add_profile(
-                self.name,
-                on_url=self.url_ready.emit,
-                on_code=self.code_ready.emit,
-                on_line=self.line_ready.emit,
-            )
-        except (LoginError, StoreError) as exc:
+            if isinstance(self.runner, ChatGPTLogin):
+                profile = self.runner.sign_in(self.name, self.url_ready.emit, reconnect=self.reconnect)
+                result = None
+            else:
+                profile, result = DeviceLoginManager(self.store, runner=self.runner).add_profile(
+                    self.name,
+                    on_url=self.url_ready.emit,
+                    on_code=self.code_ready.emit,
+                    on_line=self.line_ready.emit,
+                )
+        except (ChatGPTError, LoginError, StoreError) as exc:
             self.failed.emit(str(exc))
             return
-        except Exception as exc:
-            self.failed.emit(tr("Sign-in failed: {error}", error=exc))
+        except Exception:
+            self.failed.emit(tr("Sign-in failed."))
             return
         self.succeeded.emit(profile, result)
+
+
+class ChatGPTTestWorker(QThread):
+    succeeded = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, store: Store, name: str) -> None:
+        super().__init__()
+        self.store = store
+        self.name = name
+
+    def run(self) -> None:
+        try:
+            model = test_connection(self.store, self.name)
+        except ChatGPTError as exc:
+            self.failed.emit(str(exc))
+        else:
+            self.succeeded.emit(model)
 
 
 class CodexInstallWorker(QThread):

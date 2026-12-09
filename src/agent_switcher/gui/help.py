@@ -32,7 +32,7 @@ _GUIDES = {
     "add_account": (
         "Add account",
         [
-            ("Choose a sign-in method", "Browser sign-in is the default. Device code is available for remote sessions."),
+            ("Choose a sign-in method", "Browser sign-in is the default. Choose Device code for remote sessions, or ChatGPT to connect Agent Switcher to your account."),
             ("Manual fallback", "If the browser does not open, use the captured link. Device mode also shows a one-time code."),
             ("Troubleshooting", "Raw output shows the underlying Codex login process without changing the login logic."),
         ],
